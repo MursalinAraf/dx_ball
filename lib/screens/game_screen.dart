@@ -9,7 +9,8 @@ import '../game/game_painter.dart';
 /// Responsibilities:
 ///   • own the [Ticker] that drives the 60 fps loop
 ///   • forward input (drag / tap) to [GameEngine]
-///   • pass the canvas size to [GameEngine] once per build
+///   • constrain the game area to a phone-like width on wide screens
+///   • pass the constrained game size to [GameEngine]
 ///
 /// All game state lives in [GameEngine]; all drawing lives in [GamePainter].
 class GameScreen extends StatefulWidget {
@@ -21,6 +22,10 @@ class GameScreen extends StatefulWidget {
 
 class _GameScreenState extends State<GameScreen>
     with SingleTickerProviderStateMixin {
+  // On screens wider than this (e.g. web / tablet), the game is centred and
+  // the sides are left as dark empty space, so proportions stay phone-like.
+  static const double _maxGameWidth = 450;
+
   late final GameEngine _engine;
   late final Ticker _ticker;
 
@@ -33,7 +38,6 @@ class _GameScreenState extends State<GameScreen>
     _ticker = createTicker(_onTick)..start();
   }
 
-  /// Fires every vsync (~60 fps). Computes delta-time and steps the engine.
   void _onTick(Duration totalElapsed) {
     final Duration deltaTime = _previousTickTime == Duration.zero
         ? Duration.zero
@@ -44,19 +48,14 @@ class _GameScreenState extends State<GameScreen>
     setState(() {});
   }
 
-  // ── Input handlers ─────────────────────────────────────────────────────────
-
-  /// First touch down → launch the ball (no-op if already launched).
   void _onTapDown(TapDownDetails details) {
     _engine.launch();
   }
 
-  /// Drag start also launches, so the player can swipe to begin.
   void _onPanStart(DragStartDetails details) {
     _engine.launch();
   }
 
-  /// Finger moving → slide the paddle.
   void _onPanUpdate(DragUpdateDetails details) {
     _engine.updatePaddlePosition(details.localPosition.dx);
   }
@@ -69,18 +68,32 @@ class _GameScreenState extends State<GameScreen>
 
   @override
   Widget build(BuildContext context) {
-    final Size canvasSize = MediaQuery.sizeOf(context);
-    _engine.setScreenSize(canvasSize);
+    final Size screenSize = MediaQuery.sizeOf(context);
+
+    // Cap the game width at _maxGameWidth; on a phone it equals the screen width.
+    final double gameWidth = screenSize.width.clamp(0.0, _maxGameWidth);
+    final Size gameSize = Size(gameWidth, screenSize.height);
+
+    // Engine must know the game area dimensions, not the raw browser dimensions.
+    _engine.setScreenSize(gameSize);
 
     return Scaffold(
+      // Dark background fills the full screen; side gutters on wide displays
+      // are automatically this colour.
       backgroundColor: const Color(0xFF05060F),
-      body: SizedBox.expand(
-        child: GestureDetector(
-          onTapDown: _onTapDown,
-          onPanStart: _onPanStart,
-          onPanUpdate: _onPanUpdate,
-          child: CustomPaint(
-            painter: GamePainter(engine: _engine),
+      body: Center(
+        // SizedBox pins the game column to exactly gameWidth × full height,
+        // so everything — paddle, ball, bricks — lives in this column.
+        child: SizedBox(
+          width: gameWidth,
+          height: screenSize.height,
+          child: GestureDetector(
+            onTapDown: _onTapDown,
+            onPanStart: _onPanStart,
+            onPanUpdate: _onPanUpdate,
+            child: CustomPaint(
+              painter: GamePainter(engine: _engine),
+            ),
           ),
         ),
       ),

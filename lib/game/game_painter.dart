@@ -13,9 +13,11 @@ class GamePainter extends CustomPainter {
   @override
   void paint(Canvas canvas, Size size) {
     _drawBackground(canvas, size);
+    _drawBricks(canvas);
     _drawBallTrail(canvas);
     _drawBall(canvas);
     _drawPaddle(canvas);
+    _drawScore(canvas, size);
     _drawDebugInfo(canvas);
   }
 
@@ -25,6 +27,48 @@ class GamePainter extends CustomPainter {
     canvas.drawRect(
       Offset.zero & canvasSize,
       Paint()..color = const Color(0xFF05060F),
+    );
+  }
+
+  // ── Bricks ─────────────────────────────────────────────────────────────────
+
+  void _drawBricks(Canvas canvas) {
+    for (final Brick brick in engine.bricks) {
+      if (!brick.isAlive) continue;
+      _drawSingleBrick(canvas, brick);
+    }
+  }
+
+  void _drawSingleBrick(Canvas canvas, Brick brick) {
+    final Rect brickRect =
+        Rect.fromLTWH(brick.x, brick.y, brick.width, brick.height);
+    final RRect roundedBrick =
+        RRect.fromRectAndRadius(brickRect, const Radius.circular(4));
+
+    // Glow layer — draw first so it appears behind the solid fill.
+    canvas.drawRRect(
+      roundedBrick,
+      Paint()
+        ..color = brick.color.withValues(alpha: 0.55)
+        ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 8),
+    );
+
+    // Solid fill at 90 % opacity.
+    canvas.drawRRect(
+      roundedBrick,
+      Paint()..color = brick.color.withValues(alpha: 0.9),
+    );
+
+    // Top highlight — a thin white strip that gives the brick a lit look.
+    final Rect highlightRect = Rect.fromLTWH(
+      brick.x + 3,       // inset 3 px from left
+      brick.y + 2,       // inset 2 px from top
+      brick.width - 6,   // inset 3 px from right
+      3,                 // 3 px tall
+    );
+    canvas.drawRRect(
+      RRect.fromRectAndRadius(highlightRect, const Radius.circular(2)),
+      Paint()..color = const Color(0xFFFFFFFF).withValues(alpha: 0.4),
     );
   }
 
@@ -53,23 +97,15 @@ class GamePainter extends CustomPainter {
     if (trail.isEmpty) return;
 
     final int trailLength = trail.length;
-
     for (int i = 0; i < trailLength; i++) {
-      // i = 0 is the oldest position, i = trailLength-1 is the most recent.
-      // progress goes from ~0 (oldest) to ~1 (newest).
       final double progress = (i + 1) / trailLength;
-
-      // Alpha fades from 0.05 (oldest) to 0.35 (newest).
       final double alpha = 0.05 + progress * 0.30;
-
-      // Radius shrinks for older positions: 30 % → 100 % of ball radius.
       final double trailRadius = engine.ball.radius * (0.3 + progress * 0.7);
 
       canvas.drawCircle(
         trail[i],
         trailRadius,
-        Paint()
-          ..color = const Color(0xFF3BD1FF).withValues(alpha: alpha),
+        Paint()..color = const Color(0xFF3BD1FF).withValues(alpha: alpha),
       );
     }
   }
@@ -80,29 +116,62 @@ class GamePainter extends CustomPainter {
     final Ball ball = engine.ball;
     final Offset center = Offset(ball.x, ball.y);
 
-    // Outer glow — wide, soft.
+    // Outer glow.
     canvas.drawCircle(
       center,
       ball.radius,
       Paint()
-        ..color = const Color(0x663BD1FF) // #3BD1FF at ~40 % opacity
+        ..color = const Color(0x663BD1FF)
         ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 15),
     );
 
-    // Inner glow — tighter halo.
+    // Inner glow.
     canvas.drawCircle(
       center,
       ball.radius,
       Paint()
-        ..color = const Color(0x995AD1FF) // slightly lighter, ~60 % opacity
+        ..color = const Color(0x995AD1FF)
         ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 6),
     );
 
-    // Solid white core on top.
+    // Solid white core.
     canvas.drawCircle(
       center,
       ball.radius,
       Paint()..color = const Color(0xFFFFFFFF),
+    );
+  }
+
+  // ── Score ──────────────────────────────────────────────────────────────────
+
+  void _drawScore(Canvas canvas, Size canvasSize) {
+    // Zero-pad score to 4 digits, e.g. "SCORE  0042".
+    final String scoreText =
+        'SCORE  ${engine.score.toString().padLeft(4, '0')}';
+
+    final TextPainter scorePainter = TextPainter(
+      text: TextSpan(
+        text: scoreText,
+        style: const TextStyle(
+          color: Color(0xFF5AD1FF),
+          fontSize: 16,
+          fontFamily: 'monospace',
+          letterSpacing: 1.5,
+          shadows: [
+            Shadow(
+              color: Color(0xFF3BD1FF),
+              blurRadius: 8,
+            ),
+          ],
+        ),
+      ),
+      textDirection: TextDirection.ltr,
+    )..layout();
+
+    // Top-right corner with a small margin.
+    scorePainter.paint(
+      canvas,
+      Offset(canvasSize.width - scorePainter.width - 16, 48),
     );
   }
 
