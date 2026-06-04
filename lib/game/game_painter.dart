@@ -4,7 +4,7 @@ import 'game_engine.dart';
 
 /// Renders the current game state onto the canvas.
 ///
-/// Every drawing call lives here so [GameScreen] stays purely layout/input.
+/// All drawing lives here — [GameScreen] is layout/input only.
 class GamePainter extends CustomPainter {
   const GamePainter({required this.engine});
 
@@ -13,8 +13,10 @@ class GamePainter extends CustomPainter {
   @override
   void paint(Canvas canvas, Size size) {
     _drawBackground(canvas, size);
+    _drawBallTrail(canvas);
+    _drawBall(canvas);
     _drawPaddle(canvas);
-    _drawDebugInfo(canvas, size);
+    _drawDebugInfo(canvas);
   }
 
   // ── Background ─────────────────────────────────────────────────────────────
@@ -31,27 +33,82 @@ class GamePainter extends CustomPainter {
   void _drawPaddle(Canvas canvas) {
     final Paddle paddle = engine.paddle;
 
-    final Rect paddleRect = Rect.fromLTWH(
-      paddle.leftEdge,
-      paddle.topEdge,
-      paddle.width,
-      paddle.height,
-    );
-
-    // Rounded ends give the paddle a classic arcade look.
-    final RRect paddleRoundedRect = RRect.fromRectAndRadius(
-      paddleRect,
+    final RRect roundedPaddle = RRect.fromRectAndRadius(
+      Rect.fromLTWH(
+        paddle.leftEdge,
+        paddle.topEdge,
+        paddle.width,
+        paddle.height,
+      ),
       const Radius.circular(7),
     );
 
-    canvas.drawRRect(paddleRoundedRect, Paint()..color = Colors.cyanAccent);
+    canvas.drawRRect(roundedPaddle, Paint()..color = Colors.cyanAccent);
+  }
+
+  // ── Ball trail ─────────────────────────────────────────────────────────────
+
+  void _drawBallTrail(Canvas canvas) {
+    final List<Offset> trail = engine.ballTrail;
+    if (trail.isEmpty) return;
+
+    final int trailLength = trail.length;
+
+    for (int i = 0; i < trailLength; i++) {
+      // i = 0 is the oldest position, i = trailLength-1 is the most recent.
+      // progress goes from ~0 (oldest) to ~1 (newest).
+      final double progress = (i + 1) / trailLength;
+
+      // Alpha fades from 0.05 (oldest) to 0.35 (newest).
+      final double alpha = 0.05 + progress * 0.30;
+
+      // Radius shrinks for older positions: 30 % → 100 % of ball radius.
+      final double trailRadius = engine.ball.radius * (0.3 + progress * 0.7);
+
+      canvas.drawCircle(
+        trail[i],
+        trailRadius,
+        Paint()
+          ..color = const Color(0xFF3BD1FF).withValues(alpha: alpha),
+      );
+    }
+  }
+
+  // ── Ball ───────────────────────────────────────────────────────────────────
+
+  void _drawBall(Canvas canvas) {
+    final Ball ball = engine.ball;
+    final Offset center = Offset(ball.x, ball.y);
+
+    // Outer glow — wide, soft.
+    canvas.drawCircle(
+      center,
+      ball.radius,
+      Paint()
+        ..color = const Color(0x663BD1FF) // #3BD1FF at ~40 % opacity
+        ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 15),
+    );
+
+    // Inner glow — tighter halo.
+    canvas.drawCircle(
+      center,
+      ball.radius,
+      Paint()
+        ..color = const Color(0x995AD1FF) // slightly lighter, ~60 % opacity
+        ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 6),
+    );
+
+    // Solid white core on top.
+    canvas.drawCircle(
+      center,
+      ball.radius,
+      Paint()..color = const Color(0xFFFFFFFF),
+    );
   }
 
   // ── Debug overlay ──────────────────────────────────────────────────────────
 
-  // Shows the live frame count so we can confirm the loop is running.
-  // Remove or hide this once gameplay is in.
-  void _drawDebugInfo(Canvas canvas, Size canvasSize) {
+  void _drawDebugInfo(Canvas canvas) {
     final TextPainter debugText = TextPainter(
       text: TextSpan(
         text: 'Frame: ${engine.frameCount}',
@@ -64,11 +121,9 @@ class GamePainter extends CustomPainter {
       textDirection: TextDirection.ltr,
     )..layout();
 
-    // Top-left corner, out of the way of gameplay.
     debugText.paint(canvas, const Offset(12, 48));
   }
 
-  /// Always repaint — game state changes every frame.
   @override
   bool shouldRepaint(GamePainter oldDelegate) => true;
 }
