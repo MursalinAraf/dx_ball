@@ -6,7 +6,11 @@ import '../game/game_painter.dart';
 
 /// The single screen of the game.
 ///
-/// Owns the Ticker that drives the 60 fps update/repaint cycle.
+/// Responsibilities here are deliberately narrow:
+///   • own the [Ticker] that drives the 60 fps loop
+///   • forward input events (drag / mouse move) to [GameEngine]
+///   • pass the canvas size to [GameEngine] once per build
+///
 /// All game state lives in [GameEngine]; all drawing lives in [GamePainter].
 class GameScreen extends StatefulWidget {
   const GameScreen({super.key});
@@ -20,8 +24,8 @@ class _GameScreenState extends State<GameScreen>
   late final GameEngine _engine;
   late final Ticker _ticker;
 
-  // Track the timestamp of the previous tick so we can compute delta-time.
-  Duration _previousTime = Duration.zero;
+  // Tracks the timestamp of the last tick so we can compute delta-time.
+  Duration _previousTickTime = Duration.zero;
 
   @override
   void initState() {
@@ -29,26 +33,30 @@ class _GameScreenState extends State<GameScreen>
 
     _engine = GameEngine();
 
-    // The Ticker fires on every vsync (≈ 60 fps on most devices).
+    // createTicker hooks into the widget's vsync provider (the mixin above),
+    // which ties the tick rate to the display refresh rate (~60 fps).
     _ticker = createTicker(_onTick)..start();
   }
 
-  /// Called every frame by the Ticker.
-  void _onTick(Duration elapsed) {
-    // Compute how much time has passed since the last frame.
-    final dt = _previousTime == Duration.zero
+  /// Called on every vsync signal (~60 times per second).
+  void _onTick(Duration totalElapsed) {
+    // On the very first tick there is no "previous" time, so delta is zero.
+    final Duration deltaTime = _previousTickTime == Duration.zero
         ? Duration.zero
-        : elapsed - _previousTime;
-    _previousTime = elapsed;
+        : totalElapsed - _previousTickTime;
+    _previousTickTime = totalElapsed;
 
-    // Tell the engine to advance by dt.
-    _engine.update(dt);
+    _engine.update(deltaTime);
 
-    // Rebuild the widget so CustomPaint gets a fresh paint call.
-    // We use setState here because it is the simplest correct way to
-    // trigger a repaint at this stage — no game-object state is stored
-    // in the widget tree, so the rebuild cost is negligible.
+    // Trigger a repaint. setState is intentional here: the entire game state
+    // lives outside the widget tree, so no deep rebuild actually happens.
     setState(() {});
+  }
+
+  /// Called whenever the player's finger moves across the screen (or the
+  /// mouse pointer moves while the button is held on desktop/web).
+  void _onDragUpdate(DragUpdateDetails dragDetails) {
+    _engine.updatePaddlePosition(dragDetails.localPosition.dx);
   }
 
   @override
@@ -59,12 +67,21 @@ class _GameScreenState extends State<GameScreen>
 
   @override
   Widget build(BuildContext context) {
+    // Give the engine the current canvas size so it can position game objects.
+    // MediaQuery.sizeOf is efficient — it only rebuilds when the size changes.
+    final Size canvasSize = MediaQuery.sizeOf(context);
+    _engine.setScreenSize(canvasSize);
+
     return Scaffold(
       backgroundColor: const Color(0xFF05060F),
       body: SizedBox.expand(
-        // CustomPaint covers the entire screen.
-        child: CustomPaint(
-          painter: GamePainter(engine: _engine),
+        // GestureDetector sits outside CustomPaint so the whole screen is
+        // sensitive to touch, even over areas with no painted object.
+        child: GestureDetector(
+          onPanUpdate: _onDragUpdate,
+          child: CustomPaint(
+            painter: GamePainter(engine: _engine),
+          ),
         ),
       ),
     );
