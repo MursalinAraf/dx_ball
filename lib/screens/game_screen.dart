@@ -54,9 +54,11 @@ class _GameScreenState extends State<GameScreen>
         // Ball is waiting — launch it.
         _engine.launch();
       case GameState.gameOver:
-      case GameState.won:
         // Overlay is showing — start a fresh game.
         _engine.restart();
+      case GameState.levelComplete:
+        // Level transition overlay — advance to next level.
+        _engine.advanceToNextLevel();
       case GameState.playing:
         // Tap does nothing mid-game; only drag matters.
         break;
