@@ -10,6 +10,12 @@ class GamePainter extends CustomPainter {
 
   final GameEngine engine;
 
+  // ── Colours reused across methods ──────────────────────────────────────────
+
+  static const Color _livesColor = Color(0xFFFF3B6B);
+  static const Color _scoreColor = Color(0xFF5AD1FF);
+  static const Color _scoreGlow  = Color(0xFF3BD1FF);
+
   @override
   void paint(Canvas canvas, Size size) {
     _drawBackground(canvas, size);
@@ -17,8 +23,14 @@ class GamePainter extends CustomPainter {
     _drawBallTrail(canvas);
     _drawBall(canvas);
     _drawPaddle(canvas);
-    _drawScore(canvas, size);
-    _drawDebugInfo(canvas);
+    _drawHUD(canvas, size);
+
+    // Overlays always render on top.
+    if (engine.gameState == GameState.gameOver) {
+      _drawGameOverOverlay(canvas, size);
+    } else if (engine.gameState == GameState.won) {
+      _drawWonOverlay(canvas, size);
+    }
   }
 
   // ── Background ─────────────────────────────────────────────────────────────
@@ -42,12 +54,12 @@ class GamePainter extends CustomPainter {
   void _drawSingleBrick(Canvas canvas, Brick brick) {
     final Rect brickRect =
         Rect.fromLTWH(brick.x, brick.y, brick.width, brick.height);
-    final RRect roundedBrick =
+    final RRect rounded =
         RRect.fromRectAndRadius(brickRect, const Radius.circular(4));
 
-    // Glow layer — draw first so it appears behind the solid fill.
+    // Glow behind the solid fill.
     canvas.drawRRect(
-      roundedBrick,
+      rounded,
       Paint()
         ..color = brick.color.withValues(alpha: 0.55)
         ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 8),
@@ -55,19 +67,16 @@ class GamePainter extends CustomPainter {
 
     // Solid fill at 90 % opacity.
     canvas.drawRRect(
-      roundedBrick,
+      rounded,
       Paint()..color = brick.color.withValues(alpha: 0.9),
     );
 
-    // Top highlight — a thin white strip that gives the brick a lit look.
-    final Rect highlightRect = Rect.fromLTWH(
-      brick.x + 3,       // inset 3 px from left
-      brick.y + 2,       // inset 2 px from top
-      brick.width - 6,   // inset 3 px from right
-      3,                 // 3 px tall
-    );
+    // White highlight strip along the top edge.
     canvas.drawRRect(
-      RRect.fromRectAndRadius(highlightRect, const Radius.circular(2)),
+      RRect.fromRectAndRadius(
+        Rect.fromLTWH(brick.x + 3, brick.y + 2, brick.width - 6, 3),
+        const Radius.circular(2),
+      ),
       Paint()..color = const Color(0xFFFFFFFF).withValues(alpha: 0.4),
     );
   }
@@ -77,17 +86,14 @@ class GamePainter extends CustomPainter {
   void _drawPaddle(Canvas canvas) {
     final Paddle paddle = engine.paddle;
 
-    final RRect roundedPaddle = RRect.fromRectAndRadius(
-      Rect.fromLTWH(
-        paddle.leftEdge,
-        paddle.topEdge,
-        paddle.width,
-        paddle.height,
+    canvas.drawRRect(
+      RRect.fromRectAndRadius(
+        Rect.fromLTWH(
+            paddle.leftEdge, paddle.topEdge, paddle.width, paddle.height),
+        const Radius.circular(7),
       ),
-      const Radius.circular(7),
+      Paint()..color = Colors.cyanAccent,
     );
-
-    canvas.drawRRect(roundedPaddle, Paint()..color = Colors.cyanAccent);
   }
 
   // ── Ball trail ─────────────────────────────────────────────────────────────
@@ -96,16 +102,15 @@ class GamePainter extends CustomPainter {
     final List<Offset> trail = engine.ballTrail;
     if (trail.isEmpty) return;
 
-    final int trailLength = trail.length;
-    for (int i = 0; i < trailLength; i++) {
-      final double progress = (i + 1) / trailLength;
-      final double alpha = 0.05 + progress * 0.30;
-      final double trailRadius = engine.ball.radius * (0.3 + progress * 0.7);
-
+    final int len = trail.length;
+    for (int i = 0; i < len; i++) {
+      final double progress = (i + 1) / len;
       canvas.drawCircle(
         trail[i],
-        trailRadius,
-        Paint()..color = const Color(0xFF3BD1FF).withValues(alpha: alpha),
+        engine.ball.radius * (0.3 + progress * 0.7),
+        Paint()
+          ..color =
+              const Color(0xFF3BD1FF).withValues(alpha: 0.05 + progress * 0.30),
       );
     }
   }
@@ -118,79 +123,179 @@ class GamePainter extends CustomPainter {
 
     // Outer glow.
     canvas.drawCircle(
-      center,
-      ball.radius,
+      center, ball.radius,
       Paint()
         ..color = const Color(0x663BD1FF)
         ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 15),
     );
-
     // Inner glow.
     canvas.drawCircle(
-      center,
-      ball.radius,
+      center, ball.radius,
       Paint()
         ..color = const Color(0x995AD1FF)
         ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 6),
     );
-
     // Solid white core.
-    canvas.drawCircle(
-      center,
-      ball.radius,
-      Paint()..color = const Color(0xFFFFFFFF),
-    );
+    canvas.drawCircle(center, ball.radius, Paint()..color = Colors.white);
   }
 
-  // ── Score ──────────────────────────────────────────────────────────────────
+  // ── HUD ────────────────────────────────────────────────────────────────────
+
+  void _drawHUD(Canvas canvas, Size size) {
+    _drawLives(canvas);
+    _drawScore(canvas, size);
+  }
+
+  /// Three small neon circles — filled (alive) or dim outline (lost).
+  void _drawLives(Canvas canvas) {
+    const double dotRadius  = 6;
+    const double dotSpacing = 18; // center-to-center
+    const double startX     = 16 + dotRadius;
+    const double dotY       = 50;
+
+    for (int i = 0; i < 3; i++) {
+      final Offset center = Offset(startX + i * dotSpacing, dotY);
+      final bool alive = i < engine.lives;
+
+      if (alive) {
+        // Glow.
+        canvas.drawCircle(
+          center, dotRadius,
+          Paint()
+            ..color = _livesColor.withValues(alpha: 0.55)
+            ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 8),
+        );
+        // Filled dot.
+        canvas.drawCircle(center, dotRadius, Paint()..color = _livesColor);
+      } else {
+        // Dim hollow ring for a lost life.
+        canvas.drawCircle(
+          center, dotRadius,
+          Paint()
+            ..color = _livesColor.withValues(alpha: 0.22)
+            ..style = PaintingStyle.stroke
+            ..strokeWidth = 1.5,
+        );
+      }
+    }
+  }
 
   void _drawScore(Canvas canvas, Size canvasSize) {
-    // Zero-pad score to 4 digits, e.g. "SCORE  0042".
-    final String scoreText =
+    final String text =
         'SCORE  ${engine.score.toString().padLeft(4, '0')}';
 
-    final TextPainter scorePainter = TextPainter(
+    final TextPainter painter = TextPainter(
       text: TextSpan(
-        text: scoreText,
+        text: text,
         style: const TextStyle(
-          color: Color(0xFF5AD1FF),
+          color: _scoreColor,
           fontSize: 16,
           fontFamily: 'monospace',
           letterSpacing: 1.5,
-          shadows: [
-            Shadow(
-              color: Color(0xFF3BD1FF),
-              blurRadius: 8,
-            ),
-          ],
+          shadows: [Shadow(color: _scoreGlow, blurRadius: 8)],
         ),
       ),
       textDirection: TextDirection.ltr,
     )..layout();
 
-    // Top-right corner with a small margin.
-    scorePainter.paint(
-      canvas,
-      Offset(canvasSize.width - scorePainter.width - 16, 48),
+    painter.paint(canvas, Offset(canvasSize.width - painter.width - 16, 42));
+  }
+
+  // ── Overlays ───────────────────────────────────────────────────────────────
+
+  void _drawGameOverOverlay(Canvas canvas, Size size) {
+    _drawDimOverlay(canvas, size);
+    _drawCenteredText(canvas, size,
+        text: 'GAME OVER',
+        color: Colors.white,
+        fontSize: 32,
+        bold: true,
+        glowColor: _livesColor,
+        glowRadius: 16,
+        yOffset: -52);
+    _drawCenteredText(canvas, size,
+        text: 'SCORE  ${engine.score.toString().padLeft(4, '0')}',
+        color: _scoreColor,
+        fontSize: 16,
+        glowColor: _scoreGlow,
+        glowRadius: 8,
+        yOffset: 4);
+    _drawCenteredText(canvas, size,
+        text: 'TAP TO RESTART',
+        color: const Color(0xFF7A85A8),
+        fontSize: 13,
+        yOffset: 40);
+  }
+
+  void _drawWonOverlay(Canvas canvas, Size size) {
+    _drawDimOverlay(canvas, size);
+    _drawCenteredText(canvas, size,
+        text: 'YOU WIN!',
+        color: Colors.white,
+        fontSize: 32,
+        bold: true,
+        glowColor: const Color(0xFF3BFF8E),
+        glowRadius: 16,
+        yOffset: -52);
+    _drawCenteredText(canvas, size,
+        text: 'SCORE  ${engine.score.toString().padLeft(4, '0')}',
+        color: _scoreColor,
+        fontSize: 16,
+        glowColor: _scoreGlow,
+        glowRadius: 8,
+        yOffset: 4);
+    _drawCenteredText(canvas, size,
+        text: 'TAP TO RESTART',
+        color: const Color(0xFF7A85A8),
+        fontSize: 13,
+        yOffset: 40);
+  }
+
+  /// Semi-transparent dark sheet that dims gameplay behind an overlay.
+  void _drawDimOverlay(Canvas canvas, Size size) {
+    canvas.drawRect(
+      Offset.zero & size,
+      // rgba(5, 6, 15, 0.82) → alpha ≈ 0xD1
+      Paint()..color = const Color(0xD105060F),
     );
   }
 
-  // ── Debug overlay ──────────────────────────────────────────────────────────
-
-  void _drawDebugInfo(Canvas canvas) {
-    final TextPainter debugText = TextPainter(
+  /// Draws [text] horizontally centred on the canvas, vertically centred
+  /// with an additional [yOffset] (positive = lower on screen).
+  void _drawCenteredText(
+    Canvas canvas,
+    Size canvasSize, {
+    required String text,
+    required Color color,
+    required double fontSize,
+    bool bold = false,
+    Color glowColor = Colors.transparent,
+    double glowRadius = 0,
+    double yOffset = 0,
+  }) {
+    final TextPainter painter = TextPainter(
       text: TextSpan(
-        text: 'Frame: ${engine.frameCount}',
-        style: const TextStyle(
-          color: Colors.white30,
-          fontSize: 14,
-          letterSpacing: 1.2,
+        text: text,
+        style: TextStyle(
+          color: color,
+          fontSize: fontSize,
+          fontWeight: bold ? FontWeight.bold : FontWeight.normal,
+          letterSpacing: 1.5,
+          shadows: glowRadius > 0
+              ? [Shadow(color: glowColor, blurRadius: glowRadius)]
+              : null,
         ),
       ),
       textDirection: TextDirection.ltr,
     )..layout();
 
-    debugText.paint(canvas, const Offset(12, 48));
+    painter.paint(
+      canvas,
+      Offset(
+        (canvasSize.width - painter.width) / 2,
+        (canvasSize.height - painter.height) / 2 + yOffset,
+      ),
+    );
   }
 
   @override

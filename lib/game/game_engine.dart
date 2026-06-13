@@ -1,6 +1,23 @@
 import 'dart:math';
 import 'dart:ui';
 
+// ─── GameState ────────────────────────────────────────────────────────────────
+
+/// All possible phases of a game session.
+enum GameState {
+  /// Ball is parked above the paddle, waiting for the player's first tap.
+  ready,
+
+  /// Ball is in motion; physics run every frame.
+  playing,
+
+  /// Player lost all lives.
+  gameOver,
+
+  /// All bricks destroyed — player wins.
+  won,
+}
+
 // ─── Paddle ───────────────────────────────────────────────────────────────────
 
 /// A rectangular bar the player slides left and right to deflect the ball.
@@ -45,10 +62,8 @@ class Brick {
     required this.color,
   });
 
-  /// Top-left corner of the brick on the canvas (pixels).
   final double x;
   final double y;
-
   final double width;
   final double height;
 
@@ -77,18 +92,16 @@ class GameEngine {
   static const double _initialBallDy = -320.0;
 
   static const int _maxTrailLength = 6;
+  static const int _startingLives = 3;
 
   // Brick grid layout.
-  // Width is computed from the game area width in buildBrickGrid() so the
-  // grid scales naturally on any phone while staying proportional on web
-  // (where the game area is already capped at 450 px by GameScreen).
   static const int _brickColumns = 7;
   static const int _brickRows = 5;
   static const double _brickHeight = 14;
   static const double _brickGap = 5;
-  static const double _brickGridTopMargin = 80; // from top of game area
+  static const double _brickGridTopMargin = 80;
 
-  // Row colours, top → bottom
+  // Row colours, top → bottom.
   static const List<Color> _rowColors = [
     Color(0xFFFF3B6B), // row 0 — red-pink
     Color(0xFFFF8E3B), // row 1 — orange
@@ -97,34 +110,37 @@ class GameEngine {
     Color(0xFF3BD1FF), // row 4 — cyan
   ];
 
-  // ── State ──────────────────────────────────────────────────────────────────
+  // ── Public state (read by GamePainter) ─────────────────────────────────────
 
   final Paddle paddle = Paddle(width: _paddleWidth, height: _paddleHeight);
   final Ball ball = Ball(radius: _ballRadius);
 
-  /// Ball positions from previous frames, oldest first (for motion trail).
+  /// Ball positions from previous frames, oldest first (motion trail).
   final List<Offset> ballTrail = [];
 
-  /// All bricks in the grid. Dead bricks stay in the list; painter skips them.
+  /// All bricks; dead bricks remain so the list index stays stable.
   final List<Brick> bricks = [];
 
-  /// Player score — increases by 10 per brick broken.
+  /// Current phase of the game session.
+  GameState gameState = GameState.ready;
+
+  /// Remaining lives. Decrements when ball falls below screen.
+  int lives = _startingLives;
+
+  /// Accumulated score — +10 per brick broken.
   int score = 0;
 
-  bool isLaunched = false;
+  int frameCount = 0;
+
+  // ── Private ────────────────────────────────────────────────────────────────
 
   Size _screenSize = Size.zero;
   bool _isInitialized = false;
 
-  int frameCount = 0;
-
   // ── Screen size ────────────────────────────────────────────────────────────
 
   /// Called every build from [GameScreen].
-  ///
-  /// Object positions are initialised only on the first real size.
-  /// The brick grid is rebuilt whenever the size changes so the layout
-  /// stays correct after rotation or a web-window resize.
+  /// Positions are initialised once; the brick grid rebuilds on any resize.
   void setScreenSize(Size screenSize) {
     if (screenSize == _screenSize) return;
     _screenSize = screenSize;
@@ -149,6 +165,7 @@ class GameEngine {
     ball.dy = _initialBallDy;
   }
 
+  /// Snaps ball to just above the paddle center, ready for relaunch.
   void _parkBallAbovePaddle() {
     ball.x = paddle.centerX;
     ball.y = paddle.topEdge - ball.radius - 4;
@@ -156,35 +173,22 @@ class GameEngine {
 
   // ── Brick grid ─────────────────────────────────────────────────────────────
 
-  /// Builds (or rebuilds) the brick grid, horizontally centred in the game area.
-  ///
-  /// Brick width = (gameWidth × 0.92 − (cols − 1) × gap) / cols
-  /// The 0.92 factor leaves ~4 % breathing room on each side.
-  /// Total grid width = cols × brickWidth + (cols − 1) × gap.
-  /// startX = (gameWidth − totalGridWidth) / 2  → equal margins.
+  /// Builds (or rebuilds) the grid centred in the game area.
   void buildBrickGrid() {
     bricks.clear();
 
     final double gameWidth = _screenSize.width;
-
-    // Brick width proportional to game area — consistent look on all devices.
     final double brickWidth =
         (gameWidth * 0.92 - (_brickColumns - 1) * _brickGap) / _brickColumns;
-
     final double totalGridWidth =
         _brickColumns * brickWidth + (_brickColumns - 1) * _brickGap;
-
     final double gridLeftEdge = (gameWidth - totalGridWidth) / 2;
 
     for (int row = 0; row < _brickRows; row++) {
       for (int col = 0; col < _brickColumns; col++) {
-        final double brickX = gridLeftEdge + col * (brickWidth + _brickGap);
-        final double brickY =
-            _brickGridTopMargin + row * (_brickHeight + _brickGap);
-
         bricks.add(Brick(
-          x: brickX,
-          y: brickY,
+          x: gridLeftEdge + col * (brickWidth + _brickGap),
+          y: _brickGridTopMargin + row * (_brickHeight + _brickGap),
           width: brickWidth,
           height: _brickHeight,
           color: _rowColors[row],
@@ -195,25 +199,45 @@ class GameEngine {
 
   // ── Input ──────────────────────────────────────────────────────────────────
 
+  /// Slides the paddle horizontally; clamped so it never leaves the screen.
   void updatePaddlePosition(double fingerX) {
     final double desiredLeftEdge = fingerX - paddle.width / 2;
     final double maxLeftEdge = _screenSize.width - paddle.width;
     paddle.leftEdge = desiredLeftEdge.clamp(0.0, maxLeftEdge);
   }
 
+  /// Transitions from [GameState.ready] to [GameState.playing].
   void launch() {
-    if (!isLaunched) isLaunched = true;
+    if (gameState == GameState.ready) {
+      gameState = GameState.playing;
+    }
+  }
+
+  /// Resets everything to a brand-new game in [GameState.ready].
+  void restart() {
+    lives = _startingLives;
+    score = 0;
+    gameState = GameState.ready;
+    ballTrail.clear();
+    buildBrickGrid();
+    _placeObjectsAtStartPositions();
   }
 
   // ── Game loop ──────────────────────────────────────────────────────────────
 
+  /// Advances all game state by [deltaTime].
+  /// Called once per vsync tick from [GameScreen].
   void update(Duration deltaTime) {
     frameCount++;
 
-    if (!isLaunched) {
+    if (gameState == GameState.ready) {
+      // Keep the ball glued to the paddle until the player taps.
       _parkBallAbovePaddle();
       return;
     }
+
+    // gameOver and won states freeze the simulation.
+    if (gameState != GameState.playing) return;
 
     final double dtSeconds = deltaTime.inMicroseconds / 1e6;
 
@@ -221,7 +245,8 @@ class GameEngine {
     _bounceOffWalls();
     _handlePaddleCollision();
     _handleBrickCollisions();
-    _handleBallOutOfBounds();
+    _checkWinCondition();    // must run after brick collisions
+    _handleBallOutOfBounds(); // guards itself against non-playing states
     _updateTrail();
   }
 
@@ -269,56 +294,64 @@ class GameEngine {
     }
   }
 
-  /// AABB brick collision — stops after the first brick hit per frame.
+  /// AABB collision — one brick hit per frame to prevent tunnelling.
   void _handleBrickCollisions() {
     final double r = ball.radius;
 
     for (final Brick brick in bricks) {
       if (!brick.isAlive) continue;
 
-      // Expanded AABB: treat the brick as if it were inflated by the ball radius
-      // so we can do a simple point-in-rect test against the ball's center.
-      final bool withinExpandedX =
+      final bool withinX =
           ball.x >= brick.x - r && ball.x <= brick.x + brick.width + r;
-      final bool withinExpandedY =
+      final bool withinY =
           ball.y >= brick.y - r && ball.y <= brick.y + brick.height + r;
 
-      if (!withinExpandedX || !withinExpandedY) continue;
+      if (!withinX || !withinY) continue;
 
-      // Determine which face was hit by comparing how far the ball center
-      // overlaps each edge. Shallowest overlap = the face we came through.
-      final double overlapLeft = (ball.x - (brick.x - r)).abs();
-      final double overlapRight = ((brick.x + brick.width + r) - ball.x).abs();
-      final double overlapTop = (ball.y - (brick.y - r)).abs();
+      final double overlapLeft   = (ball.x - (brick.x - r)).abs();
+      final double overlapRight  = ((brick.x + brick.width + r) - ball.x).abs();
+      final double overlapTop    = (ball.y - (brick.y - r)).abs();
       final double overlapBottom = ((brick.y + brick.height + r) - ball.y).abs();
 
-      final double minHorizontalOverlap = min(overlapLeft, overlapRight);
-      final double minVerticalOverlap = min(overlapTop, overlapBottom);
-
-      if (minVerticalOverlap < minHorizontalOverlap) {
-        // Ball came through the top or bottom face.
+      if (min(overlapTop, overlapBottom) < min(overlapLeft, overlapRight)) {
         ball.dy = -ball.dy;
       } else {
-        // Ball came through the left or right face.
         ball.dx = -ball.dx;
       }
 
       brick.isAlive = false;
       score += 10;
-
-      // Only one brick collision per frame prevents the ball from
-      // tunnelling through adjacent bricks in a single step.
       break;
     }
   }
 
-  void _handleBallOutOfBounds() {
-    if (ball.y - ball.radius > _screenSize.height) {
-      isLaunched = false;
+  /// Sets state to [GameState.won] when every brick has been destroyed.
+  void _checkWinCondition() {
+    if (bricks.isNotEmpty && bricks.every((b) => !b.isAlive)) {
+      gameState = GameState.won;
       ballTrail.clear();
+    }
+  }
+
+  /// Handles the ball falling below the screen.
+  /// Decrements lives; triggers game-over if none remain.
+  void _handleBallOutOfBounds() {
+    // Guard: win condition may have already changed the state this frame.
+    if (gameState != GameState.playing) return;
+
+    if (ball.y - ball.radius <= _screenSize.height) return;
+
+    lives--;
+    ballTrail.clear();
+
+    if (lives > 0) {
+      // Reset ball above paddle — player taps to relaunch.
       _parkBallAbovePaddle();
       ball.dx = _initialBallDx;
       ball.dy = _initialBallDy;
+      gameState = GameState.ready;
+    } else {
+      gameState = GameState.gameOver;
     }
   }
 
