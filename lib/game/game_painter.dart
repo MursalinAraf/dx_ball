@@ -28,8 +28,8 @@ class GamePainter extends CustomPainter {
     // Overlays always render on top.
     if (engine.gameState == GameState.gameOver) {
       _drawGameOverOverlay(canvas, size);
-    } else if (engine.gameState == GameState.won) {
-      _drawWonOverlay(canvas, size);
+    } else if (engine.gameState == GameState.levelComplete) {
+      _drawLevelCompleteOverlay(canvas, size);
     }
   }
 
@@ -144,6 +144,7 @@ class GamePainter extends CustomPainter {
   void _drawHUD(Canvas canvas, Size size) {
     _drawLives(canvas);
     _drawScore(canvas, size);
+    _drawLevel(canvas, size);
   }
 
   /// Three small neon circles — filled (alive) or dim outline (lost).
@@ -178,6 +179,27 @@ class GamePainter extends CustomPainter {
         );
       }
     }
+  }
+
+  void _drawLevel(Canvas canvas, Size canvasSize) {
+    final String text = 'LEVEL  ${engine.currentLevel}';
+
+    final TextPainter painter = TextPainter(
+      text: TextSpan(
+        text: text,
+        style: const TextStyle(
+          color: _scoreColor,
+          fontSize: 16,
+          fontFamily: 'monospace',
+          letterSpacing: 1.5,
+          shadows: [Shadow(color: _scoreGlow, blurRadius: 8)],
+        ),
+      ),
+      textDirection: TextDirection.ltr,
+    )..layout();
+
+    painter.paint(
+        canvas, Offset((canvasSize.width - painter.width) / 2, 42));
   }
 
   void _drawScore(Canvas canvas, Size canvasSize) {
@@ -227,28 +249,21 @@ class GamePainter extends CustomPainter {
         yOffset: 40);
   }
 
-  void _drawWonOverlay(Canvas canvas, Size size) {
+  void _drawLevelCompleteOverlay(Canvas canvas, Size size) {
     _drawDimOverlay(canvas, size);
     _drawCenteredText(canvas, size,
-        text: 'YOU WIN!',
+        text: 'LEVEL ${engine.currentLevel}',
         color: Colors.white,
-        fontSize: 32,
+        fontSize: 28,
         bold: true,
-        glowColor: const Color(0xFF3BFF8E),
+        glowColor: const Color(0xFF3BD1FF),
         glowRadius: 16,
-        yOffset: -52);
+        yOffset: -28);
     _drawCenteredText(canvas, size,
-        text: 'SCORE  ${engine.score.toString().padLeft(4, '0')}',
-        color: _scoreColor,
-        fontSize: 16,
-        glowColor: _scoreGlow,
-        glowRadius: 8,
-        yOffset: 4);
-    _drawCenteredText(canvas, size,
-        text: 'TAP TO RESTART',
+        text: 'TAP TO CONTINUE',
         color: const Color(0xFF7A85A8),
         fontSize: 13,
-        yOffset: 40);
+        yOffset: 16);
   }
 
   /// Semi-transparent dark sheet that dims gameplay behind an overlay.
