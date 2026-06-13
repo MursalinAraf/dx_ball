@@ -3,19 +3,23 @@ import 'dart:ui';
 
 // ─── GameState ────────────────────────────────────────────────────────────────
 
-/// All possible phases of a game session.
 enum GameState {
-  /// Ball parked above paddle, waiting for the player's tap.
   ready,
-
-  /// Ball in motion; physics run every frame.
   playing,
-
-  /// Player lost all lives — game over screen shown.
   gameOver,
-
-  /// All bricks cleared — level-transition overlay shown.
   levelComplete,
+}
+
+// ─── PowerUpType ──────────────────────────────────────────────────────────────
+
+enum PowerUpType {
+  growPaddle,
+  shrinkPaddle,
+  multiBall,
+  slowBall,
+  growBall,
+  shrinkBall,
+  extraLife,
 }
 
 // ─── Paddle ───────────────────────────────────────────────────────────────────
@@ -24,9 +28,8 @@ class Paddle {
   Paddle({required this.width, required this.height});
 
   double leftEdge = 0;
-  double topEdge = 0;
-
-  final double width;
+  double topEdge  = 0;
+  double width;          // mutable: growPaddle / shrinkPaddle update it live
   final double height;
 
   double get centerX => leftEdge + width / 2;
@@ -37,14 +40,11 @@ class Paddle {
 class Ball {
   Ball({required this.radius});
 
-  double x = 0;
-  double y = 0;
-
-  final double radius;
-
-  /// Velocity in pixels per second. Negative dy = moving upward.
-  double dx = 0;
-  double dy = 0;
+  double x      = 0;
+  double y      = 0;
+  double radius;         // mutable: growBall / shrinkBall update it live
+  double dx     = 0;
+  double dy     = 0;
 }
 
 // ─── Brick ────────────────────────────────────────────────────────────────────
@@ -62,74 +62,129 @@ class Brick {
   final double y;
   final double width;
   final double height;
-  final Color color;
+  final Color  color;
 
   bool isAlive = true;
 }
 
+// ─── PowerUp ──────────────────────────────────────────────────────────────────
+
+class PowerUp {
+  PowerUp({required this.x, required this.y, required this.type});
+
+  double x;
+  double y;
+  final PowerUpType type;
+
+  static const double width     = 22;
+  static const double height    = 16;
+  static const double fallSpeed = 140; // px / sec
+}
+
 // ─── GameEngine ───────────────────────────────────────────────────────────────
 
-/// Holds all game state and advances it one frame at a time.
-///
-/// Widget-unaware — only raw numbers, [Size], and [Color].
-/// [GameScreen] feeds it time and input; [GamePainter] reads its state.
 class GameEngine {
   // ── Constants ──────────────────────────────────────────────────────────────
 
-  static const double _paddleWidth  = 100;
-  static const double _paddleHeight = 14;
+  static const double _normalPaddleWidth  = 100;
+  static const double _paddleHeight       = 14;
   static const double _paddleBottomMargin = 60;
+  static const double _minPaddleWidth     = 36;
+  static const double _maxPaddleWidth     = 120;
+  static const double _growPaddleBonus    = 24;  // px added by growPaddle
+  static const double _shrinkPaddleStep   = 20;  // px removed per shrinkPaddle
+  static const double _growPaddleDuration = 10;  // seconds
 
-  static const double _ballRadius   = 7;
-  static const double _initialBallDx = 180.0;
-  static const double _initialBallDy = -320.0;
+  static const double _normalBallRadius   = 7;
+  static const double _shrunkBallRadius   = 4;
+  static const double _initialBallDx      = 180.0;
+  static const double _initialBallDy      = -320.0;
+  static const double _slowBallFactor     = 0.7;
+  static const double _slowBallDuration   = 8;   // seconds
 
-  static const int    _maxTrailLength = 6;
-  static const int    _startingLives  = 3;
+  static const int    _maxTrailLength     = 6;
+  static const int    _startingLives      = 3;
 
-  // Speed scales up each level by this fraction, capped at _maxSpeedMultiplier.
   static const double _speedIncreasePerLevel = 0.08;
   static const double _maxSpeedMultiplier    = 2.0;
 
-  // Number of distinct level patterns before cycling.
-  static const int _totalPatterns = 5;
+  static const int    _totalPatterns      = 5;
+  static const int    _brickColumns       = 7;
+  static const double _brickHeight        = 14;
+  static const double _brickGap           = 5;
+  static const double _brickGridTopMargin = 80;
 
-  // Brick grid geometry (shared by all layouts).
-  static const int    _brickColumns        = 7;
-  static const double _brickHeight         = 14;
-  static const double _brickGap            = 5;
-  static const double _brickGridTopMargin  = 80;
+  static const double _powerUpSpawnChance = 0.18;
 
-  // Row colours, top → bottom (indexed by row number).
   static const List<Color> _rowColors = [
-    Color(0xFFFF3B6B), // row 0 — red-pink
-    Color(0xFFFF8E3B), // row 1 — orange
-    Color(0xFFFFD23B), // row 2 — yellow
-    Color(0xFF3BFF8E), // row 3 — green
-    Color(0xFF3BD1FF), // row 4 — cyan
+    Color(0xFFFF3B6B),
+    Color(0xFFFF8E3B),
+    Color(0xFFFFD23B),
+    Color(0xFF3BFF8E),
+    Color(0xFF3BD1FF),
+  ];
+
+  // Weighted pool — common types appear 2×; extraLife only 1× (rare).
+  static const List<PowerUpType> _powerUpPool = [
+    PowerUpType.growPaddle,
+    PowerUpType.growPaddle,
+    PowerUpType.shrinkPaddle,
+    PowerUpType.shrinkPaddle,
+    PowerUpType.multiBall,
+    PowerUpType.multiBall,
+    PowerUpType.slowBall,
+    PowerUpType.slowBall,
+    PowerUpType.growBall,
+    PowerUpType.growBall,
+    PowerUpType.shrinkBall,
+    PowerUpType.shrinkBall,
+    PowerUpType.extraLife,
   ];
 
   // ── Public state (read by GamePainter / GameScreen) ────────────────────────
 
-  final Paddle       paddle    = Paddle(width: _paddleWidth, height: _paddleHeight);
-  final Ball         ball      = Ball(radius: _ballRadius);
-  final List<Offset> ballTrail = [];
-  final List<Brick>  bricks    = [];
+  final Paddle             paddle         = Paddle(width: _normalPaddleWidth, height: _paddleHeight);
+  final List<Ball>         balls          = [];
+  final List<List<Offset>> ballTrails     = [];
+  final List<Brick>        bricks         = [];
+  final List<PowerUp>      activePowerUps = [];
 
-  GameState gameState   = GameState.ready;
-  int       lives       = _startingLives;
-  int       score       = 0;
-  int       currentLevel = 1; // never resets between levels; only on restart
-  int       frameCount  = 0;
+  GameState gameState    = GameState.ready;
+  int       lives        = _startingLives;
+  int       score        = 0;
+  int       currentLevel = 1;
+  int       frameCount   = 0;
 
   // ── Private ────────────────────────────────────────────────────────────────
 
+  final Random _rng   = Random();
   Size _screenSize    = Size.zero;
   bool _isInitialized = false;
 
+  // Paddle-width effect state.
+  double _levelShrinkAmt   = 0;     // cumulative shrinkPaddle, level-wide
+  bool   _growPaddleActive = false;
+  double _growPaddleTimer  = 0;
+
+  // Ball effect state.
+  bool   _ballShrunk     = false;   // level-wide shrinkBall flag
+  bool   _slowBallActive = false;
+  double _slowBallTimer  = 0;
+
+  // ── Computed effective sizes ────────────────────────────────────────────────
+
+  // Effective paddle width = base − levelShrink + (growBonus if active), clamped.
+  double get _effectivePaddleWidth {
+    final double base     = _normalPaddleWidth - _levelShrinkAmt;
+    final double withGrow = base + (_growPaddleActive ? _growPaddleBonus : 0);
+    return withGrow.clamp(_minPaddleWidth, _maxPaddleWidth);
+  }
+
+  double get _effectiveBallRadius =>
+      _ballShrunk ? _shrunkBallRadius : _normalBallRadius;
+
   // ── Screen size ────────────────────────────────────────────────────────────
 
-  /// Called every build by [GameScreen]. Initialises once; rebuilds grid on resize.
   void setScreenSize(Size screenSize) {
     if (screenSize == _screenSize) return;
     _screenSize = screenSize;
@@ -147,40 +202,46 @@ class GameEngine {
   void _placeObjectsAtStartPositions() {
     paddle.leftEdge = (_screenSize.width - paddle.width) / 2;
     paddle.topEdge  = _screenSize.height - paddle.height - _paddleBottomMargin;
-    _parkBallAbovePaddle();
+    _resetToBall();
     _applyLevelSpeed();
   }
 
-  void _parkBallAbovePaddle() {
-    ball.x = paddle.centerX;
-    ball.y = paddle.topEdge - ball.radius - 4;
+  // Discards all balls and creates one fresh ball parked above the paddle.
+  void _resetToBall() {
+    balls.clear();
+    ballTrails.clear();
+    final Ball b = Ball(radius: _effectiveBallRadius);
+    b.x = paddle.centerX;
+    b.y = paddle.topEdge - b.radius - 4;
+    balls.add(b);
+    ballTrails.add([]);
+  }
+
+  void _parkBallsAbovePaddle() {
+    if (balls.isEmpty) return;
+    final Ball b = balls.first;
+    b.x = paddle.centerX;
+    b.y = paddle.topEdge - b.radius - 4;
   }
 
   // ── Speed scaling ──────────────────────────────────────────────────────────
 
-  /// Returns the speed multiplier for [level].
-  /// Grows by 8 % per level, capped at 2× to stay playable.
   double _speedMultiplier(int level) =>
-      (1.0 + (level - 1) * _speedIncreasePerLevel)
-          .clamp(1.0, _maxSpeedMultiplier);
+      (1.0 + (level - 1) * _speedIncreasePerLevel).clamp(1.0, _maxSpeedMultiplier);
 
-  /// Sets ball velocity scaled to the current level's difficulty.
   void _applyLevelSpeed() {
-    final double mult = _speedMultiplier(currentLevel);
-    ball.dx = _initialBallDx * mult;
-    ball.dy = _initialBallDy * mult;
+    if (balls.isEmpty) return;
+    final double m = _speedMultiplier(currentLevel);
+    balls.first.dx = _initialBallDx * m;
+    balls.first.dy = _initialBallDy * m;
   }
 
   // ── Level system ───────────────────────────────────────────────────────────
 
-  /// Builds the brick layout for [level].
-  ///
-  /// For levels beyond [_totalPatterns] the patterns cycle
-  /// (pattern = ((level-1) % totalPatterns) + 1) while speed keeps rising.
   void buildLevel(int level) {
     bricks.clear();
+    activePowerUps.clear();
 
-    // Compute brick geometry from the current game-area width.
     final double gameWidth  = _screenSize.width;
     final double brickWidth =
         (gameWidth * 0.92 - (_brickColumns - 1) * _brickGap) / _brickColumns;
@@ -188,9 +249,7 @@ class GameEngine {
         _brickColumns * brickWidth + (_brickColumns - 1) * _brickGap;
     final double gridLeft = (gameWidth - totalGridWidth) / 2;
 
-    final int pattern = ((level - 1) % _totalPatterns) + 1;
-
-    switch (pattern) {
+    switch (((level - 1) % _totalPatterns) + 1) {
       case 1: _buildFullGrid(brickWidth, gridLeft);
       case 2: _buildPyramid(brickWidth, gridLeft);
       case 3: _buildCheckerboard(brickWidth, gridLeft);
@@ -200,14 +259,7 @@ class GameEngine {
     }
   }
 
-  /// Converts a 2-D bool grid into positioned [Brick] objects.
-  /// Row colour is assigned by row index so the rainbow always reads
-  /// top-to-bottom regardless of pattern.
-  void _buildFromGrid(
-    List<List<bool>> grid,
-    double brickWidth,
-    double gridLeft,
-  ) {
+  void _buildFromGrid(List<List<bool>> grid, double brickWidth, double gridLeft) {
     for (int row = 0; row < grid.length; row++) {
       final List<bool> cols = grid[row];
       for (int col = 0; col < cols.length; col++) {
@@ -223,25 +275,22 @@ class GameEngine {
     }
   }
 
-  // ── Level 1 — classic full 7 × 5 grid ─────────────────────────────────────
   void _buildFullGrid(double w, double l) => _buildFromGrid([
-    [true,  true,  true,  true,  true,  true,  true],
-    [true,  true,  true,  true,  true,  true,  true],
-    [true,  true,  true,  true,  true,  true,  true],
-    [true,  true,  true,  true,  true,  true,  true],
-    [true,  true,  true,  true,  true,  true,  true],
+    [true, true, true, true, true, true, true],
+    [true, true, true, true, true, true, true],
+    [true, true, true, true, true, true, true],
+    [true, true, true, true, true, true, true],
+    [true, true, true, true, true, true, true],
   ], w, l);
 
-  // ── Level 2 — pyramid: single peak at top, wide base at bottom ─────────────
   void _buildPyramid(double w, double l) => _buildFromGrid([
-    [false, false, false, true,  false, false, false], // 1 brick — peak
-    [false, false, true,  true,  true,  false, false], // 3 bricks
-    [false, true,  true,  true,  true,  true,  false], // 5 bricks
-    [true,  true,  true,  true,  true,  true,  true],  // 7 bricks
-    [true,  true,  true,  true,  true,  true,  true],  // 7 bricks — base
+    [false, false, false, true,  false, false, false],
+    [false, false, true,  true,  true,  false, false],
+    [false, true,  true,  true,  true,  true,  false],
+    [true,  true,  true,  true,  true,  true,  true],
+    [true,  true,  true,  true,  true,  true,  true],
   ], w, l);
 
-  // ── Level 3 — checkerboard: alternating bricks and gaps ───────────────────
   void _buildCheckerboard(double w, double l) => _buildFromGrid([
     [true,  false, true,  false, true,  false, true],
     [false, true,  false, true,  false, true,  false],
@@ -250,22 +299,20 @@ class GameEngine {
     [true,  false, true,  false, true,  false, true],
   ], w, l);
 
-  // ── Level 4 — dual blocks: left and right clusters, gap in centre ──────────
   void _buildDualBlocks(double w, double l) => _buildFromGrid([
-    [true,  true,  true,  false, true,  true,  true],
-    [true,  true,  true,  false, true,  true,  true],
-    [true,  true,  true,  false, true,  true,  true],
-    [true,  true,  true,  false, true,  true,  true],
-    [true,  true,  true,  false, true,  true,  true],
+    [true, true, true, false, true, true, true],
+    [true, true, true, false, true, true, true],
+    [true, true, true, false, true, true, true],
+    [true, true, true, false, true, true, true],
+    [true, true, true, false, true, true, true],
   ], w, l);
 
-  // ── Level 5 — hollow rectangle: filled border, empty interior ─────────────
   void _buildHollowRect(double w, double l) => _buildFromGrid([
-    [true,  true,  true,  true,  true,  true,  true],  // top edge
-    [true,  false, false, false, false, false, true],   // sides
-    [true,  false, false, false, false, false, true],   // sides
-    [true,  false, false, false, false, false, true],   // sides
-    [true,  true,  true,  true,  true,  true,  true],  // bottom edge
+    [true,  true,  true,  true,  true,  true,  true],
+    [true,  false, false, false, false, false, true],
+    [true,  false, false, false, false, false, true],
+    [true,  false, false, false, false, false, true],
+    [true,  true,  true,  true,  true,  true,  true],
   ], w, l);
 
   // ── Input ──────────────────────────────────────────────────────────────────
@@ -276,31 +323,50 @@ class GameEngine {
     paddle.leftEdge = desiredLeft.clamp(0.0, maxLeft);
   }
 
-  /// Transitions from [GameState.ready] → [GameState.playing].
   void launch() {
-    if (gameState == GameState.ready) {
-      gameState = GameState.playing;
-    }
+    if (gameState == GameState.ready) gameState = GameState.playing;
   }
 
-  /// Loads the next level layout and returns to [GameState.ready].
-  /// Called when the player taps the level-complete overlay.
   void advanceToNextLevel() {
+    _clearAllEffects();
+    paddle.width = _normalPaddleWidth;
     buildLevel(currentLevel);
     _placeObjectsAtStartPositions();
-    ballTrail.clear();
     gameState = GameState.ready;
   }
 
-  /// Full reset — returns to level 1, zeroes score and lives.
   void restart() {
     currentLevel = 1;
     lives        = _startingLives;
     score        = 0;
-    gameState    = GameState.ready;
-    ballTrail.clear();
+    _clearAllEffects();
+    paddle.width = _normalPaddleWidth;
     buildLevel(currentLevel);
     _placeObjectsAtStartPositions();
+    gameState = GameState.ready;
+  }
+
+  // ── Effect resets ──────────────────────────────────────────────────────────
+
+  void _clearAllEffects() {
+    _levelShrinkAmt  = 0;
+    _ballShrunk      = false;
+    _growPaddleActive = false;
+    _growPaddleTimer  = 0;
+    _slowBallActive  = false;
+    _slowBallTimer   = 0;
+    activePowerUps.clear();
+  }
+
+  // Only temporary (timed) effects clear on life loss.
+  // Level-wide modifiers (shrinkPaddle, shrinkBall) survive within the same level.
+  void _clearTemporaryEffects() {
+    _growPaddleActive = false;
+    _growPaddleTimer  = 0;
+    _slowBallActive  = false;
+    _slowBallTimer   = 0;
+    paddle.width = _effectivePaddleWidth;
+    paddle.leftEdge = paddle.leftEdge.clamp(0.0, _screenSize.width - paddle.width);
   }
 
   // ── Game loop ──────────────────────────────────────────────────────────────
@@ -309,128 +375,280 @@ class GameEngine {
     frameCount++;
 
     if (gameState == GameState.ready) {
-      _parkBallAbovePaddle();
+      _parkBallsAbovePaddle();
       return;
     }
-
     if (gameState != GameState.playing) return;
 
-    final double dtSeconds = deltaTime.inMicroseconds / 1e6;
+    final double dt = deltaTime.inMicroseconds / 1e6;
 
-    _moveBall(dtSeconds);
+    _tickTimers(dt);
+    _moveBalls(dt);
     _bounceOffWalls();
-    _handlePaddleCollision();
+    _handlePaddleCollisions();
     _handleBrickCollisions();
-    _checkLevelComplete();    // must run after brick collisions
-    _handleBallOutOfBounds(); // guards itself against state changes above
-    _updateTrail();
+    _movePowerUps(dt);
+    _collectPowerUps();
+    _checkLevelComplete();
+    _handleBallsOutOfBounds();
+    _updateTrails();
+  }
+
+  // ── Timers ─────────────────────────────────────────────────────────────────
+
+  void _tickTimers(double dt) {
+    if (_growPaddleActive) {
+      _growPaddleTimer -= dt;
+      if (_growPaddleTimer <= 0) {
+        _growPaddleActive = false;
+        _growPaddleTimer  = 0;
+        paddle.width = _effectivePaddleWidth;
+        paddle.leftEdge = paddle.leftEdge.clamp(0.0, _screenSize.width - paddle.width);
+      }
+    }
+
+    if (_slowBallActive) {
+      _slowBallTimer -= dt;
+      if (_slowBallTimer <= 0) {
+        for (final Ball b in balls) {
+          b.dx /= _slowBallFactor;
+          b.dy /= _slowBallFactor;
+        }
+        _slowBallActive = false;
+        _slowBallTimer  = 0;
+      }
+    }
   }
 
   // ── Physics ────────────────────────────────────────────────────────────────
 
-  void _moveBall(double dt) {
-    ball.x += ball.dx * dt;
-    ball.y += ball.dy * dt;
+  void _moveBalls(double dt) {
+    for (final Ball b in balls) {
+      b.x += b.dx * dt;
+      b.y += b.dy * dt;
+    }
   }
 
   void _bounceOffWalls() {
-    if (ball.x - ball.radius <= 0) {
-      ball.x  = ball.radius;
-      ball.dx = ball.dx.abs();
-    }
-    if (ball.x + ball.radius >= _screenSize.width) {
-      ball.x  = _screenSize.width - ball.radius;
-      ball.dx = -ball.dx.abs();
-    }
-    if (ball.y - ball.radius <= 0) {
-      ball.y  = ball.radius;
-      ball.dy = ball.dy.abs();
-    }
-  }
-
-  void _handlePaddleCollision() {
-    if (ball.dy <= 0) return;
-
-    final bool hitsTop     = ball.y + ball.radius >= paddle.topEdge;
-    final bool withinWidth = ball.x >= paddle.leftEdge &&
-                             ball.x <= paddle.leftEdge + paddle.width;
-    final bool notPassed   = ball.y - ball.radius <=
-                             paddle.topEdge + paddle.height;
-
-    if (hitsTop && withinWidth && notPassed) {
-      ball.y = paddle.topEdge - ball.radius;
-
-      final double hitOffset =
-          ((ball.x - paddle.leftEdge) / paddle.width) * 2 - 1;
-      final double speed = sqrt(ball.dx * ball.dx + ball.dy * ball.dy);
-
-      ball.dx = speed * hitOffset * 0.75;
-      ball.dy = -sqrt(max(0, speed * speed - ball.dx * ball.dx));
-    }
-  }
-
-  /// AABB collision — one brick per frame to prevent tunnelling.
-  void _handleBrickCollisions() {
-    final double r = ball.radius;
-
-    for (final Brick brick in bricks) {
-      if (!brick.isAlive) continue;
-
-      final bool withinX =
-          ball.x >= brick.x - r && ball.x <= brick.x + brick.width + r;
-      final bool withinY =
-          ball.y >= brick.y - r && ball.y <= brick.y + brick.height + r;
-
-      if (!withinX || !withinY) continue;
-
-      final double oLeft   = (ball.x - (brick.x - r)).abs();
-      final double oRight  = ((brick.x + brick.width + r) - ball.x).abs();
-      final double oTop    = (ball.y - (brick.y - r)).abs();
-      final double oBottom = ((brick.y + brick.height + r) - ball.y).abs();
-
-      if (min(oTop, oBottom) < min(oLeft, oRight)) {
-        ball.dy = -ball.dy;
-      } else {
-        ball.dx = -ball.dx;
+    for (final Ball b in balls) {
+      if (b.x - b.radius <= 0) {
+        b.x  = b.radius;
+        b.dx = b.dx.abs();
       }
-
-      brick.isAlive = false;
-      score += 10;
-      break;
+      if (b.x + b.radius >= _screenSize.width) {
+        b.x  = _screenSize.width - b.radius;
+        b.dx = -b.dx.abs();
+      }
+      if (b.y - b.radius <= 0) {
+        b.y  = b.radius;
+        b.dy = b.dy.abs();
+      }
     }
   }
 
-  /// Advances to the next level when all bricks are cleared.
+  void _handlePaddleCollisions() {
+    for (final Ball b in balls) {
+      if (b.dy <= 0) continue;
+
+      final bool hitsTop   = b.y + b.radius >= paddle.topEdge;
+      final bool inWidth   = b.x >= paddle.leftEdge && b.x <= paddle.leftEdge + paddle.width;
+      final bool notPassed = b.y - b.radius <= paddle.topEdge + paddle.height;
+
+      if (hitsTop && inWidth && notPassed) {
+        b.y = paddle.topEdge - b.radius;
+
+        final double hitOffset = ((b.x - paddle.leftEdge) / paddle.width) * 2 - 1;
+        final double speed     = sqrt(b.dx * b.dx + b.dy * b.dy);
+        b.dx = speed * hitOffset * 0.75;
+        b.dy = -sqrt(max(0, speed * speed - b.dx * b.dx));
+      }
+    }
+  }
+
+  // Each ball can destroy at most one brick per frame to prevent tunnelling.
+  void _handleBrickCollisions() {
+    for (final Ball b in balls) {
+      final double r = b.radius;
+      for (final Brick brick in bricks) {
+        if (!brick.isAlive) continue;
+
+        final bool inX = b.x >= brick.x - r && b.x <= brick.x + brick.width + r;
+        final bool inY = b.y >= brick.y - r && b.y <= brick.y + brick.height + r;
+        if (!inX || !inY) continue;
+
+        final double oLeft   = (b.x - (brick.x - r)).abs();
+        final double oRight  = ((brick.x + brick.width + r) - b.x).abs();
+        final double oTop    = (b.y - (brick.y - r)).abs();
+        final double oBottom = ((brick.y + brick.height + r) - b.y).abs();
+
+        if (min(oTop, oBottom) < min(oLeft, oRight)) {
+          b.dy = -b.dy;
+        } else {
+          b.dx = -b.dx;
+        }
+
+        brick.isAlive = false;
+        score += 10;
+        _trySpawnPowerUp(brick.x + brick.width / 2, brick.y + brick.height / 2);
+        break;
+      }
+    }
+  }
+
+  // ── Power-up spawning ──────────────────────────────────────────────────────
+
+  void _trySpawnPowerUp(double cx, double cy) {
+    if (_rng.nextDouble() > _powerUpSpawnChance) return;
+    activePowerUps.add(PowerUp(
+      x:    cx,
+      y:    cy,
+      type: _powerUpPool[_rng.nextInt(_powerUpPool.length)],
+    ));
+  }
+
+  // ── Power-up movement and collection ──────────────────────────────────────
+
+  void _movePowerUps(double dt) {
+    for (final PowerUp p in activePowerUps) {
+      p.y += PowerUp.fallSpeed * dt;
+    }
+  }
+
+  void _collectPowerUps() {
+    activePowerUps.removeWhere((PowerUp p) {
+      if (p.y > _screenSize.height + PowerUp.height) return true; // missed
+
+      // AABB — p.x/p.y is the capsule centre.
+      final bool overlapX = p.x + PowerUp.width / 2  >= paddle.leftEdge &&
+                            p.x - PowerUp.width / 2  <= paddle.leftEdge + paddle.width;
+      final bool overlapY = p.y + PowerUp.height / 2 >= paddle.topEdge &&
+                            p.y - PowerUp.height / 2 <= paddle.topEdge + paddle.height;
+
+      if (overlapX && overlapY) {
+        _applyPowerUp(p.type);
+        return true;
+      }
+      return false;
+    });
+  }
+
+  void _applyPowerUp(PowerUpType type) {
+    switch (type) {
+      case PowerUpType.growPaddle:
+        _growPaddleActive = true;
+        _growPaddleTimer  = _growPaddleDuration;
+        paddle.width = _effectivePaddleWidth;
+        paddle.leftEdge = paddle.leftEdge.clamp(0.0, _screenSize.width - paddle.width);
+
+      case PowerUpType.shrinkPaddle:
+        _levelShrinkAmt += _shrinkPaddleStep;
+        paddle.width = _effectivePaddleWidth;
+        paddle.leftEdge = paddle.leftEdge.clamp(0.0, _screenSize.width - paddle.width);
+
+      case PowerUpType.multiBall:
+        _spawnExtraBalls();
+
+      case PowerUpType.slowBall:
+        // Only scale speeds on first activation; re-collecting just refreshes timer.
+        if (!_slowBallActive) {
+          for (final Ball b in balls) {
+            b.dx *= _slowBallFactor;
+            b.dy *= _slowBallFactor;
+          }
+        }
+        _slowBallActive = true;
+        _slowBallTimer  = _slowBallDuration;
+
+      case PowerUpType.growBall:
+        // Cancels shrinkBall; returns all balls to normal radius.
+        _ballShrunk = false;
+        for (final Ball b in balls) {
+          b.radius = _normalBallRadius;
+        }
+
+      case PowerUpType.shrinkBall:
+        _ballShrunk = true;
+        for (final Ball b in balls) {
+          b.radius = _shrunkBallRadius;
+        }
+
+      case PowerUpType.extraLife:
+        lives++;
+    }
+  }
+
+  void _spawnExtraBalls() {
+    if (balls.isEmpty) return;
+    final Ball   src   = balls.first;
+    final double speed = sqrt(src.dx * src.dx + src.dy * src.dy);
+    final double angle = atan2(src.dy, src.dx);
+
+    for (final double offset in [-0.5, 0.5]) {
+      final Ball nb = Ball(radius: src.radius);
+      nb.x  = src.x;
+      nb.y  = src.y;
+      nb.dx = speed * cos(angle + offset);
+      nb.dy = speed * sin(angle + offset);
+      // Match the active slow state so new balls are not faster than existing ones.
+      if (_slowBallActive) {
+        nb.dx *= _slowBallFactor;
+        nb.dy *= _slowBallFactor;
+      }
+      balls.add(nb);
+      ballTrails.add([]);
+    }
+  }
+
+  // ── Level complete ─────────────────────────────────────────────────────────
+
   void _checkLevelComplete() {
     if (bricks.isNotEmpty && bricks.every((b) => !b.isAlive)) {
-      // Increment here so GamePainter can read the upcoming level number
-      // directly from currentLevel while showing the transition overlay.
       currentLevel++;
       gameState = GameState.levelComplete;
-      ballTrail.clear();
+      // Clear so the update loop stays safe after the state change.
+      balls.clear();
+      ballTrails.clear();
+      activePowerUps.clear();
     }
   }
 
-  void _handleBallOutOfBounds() {
+  // ── Ball out of bounds ─────────────────────────────────────────────────────
+
+  void _handleBallsOutOfBounds() {
     if (gameState != GameState.playing) return;
-    if (ball.y < _screenSize.height + ball.radius) return;
+
+    // Remove individual balls that fell off the bottom.
+    for (int i = balls.length - 1; i >= 0; i--) {
+      if (balls[i].y >= _screenSize.height + balls[i].radius) {
+        balls.removeAt(i);
+        ballTrails.removeAt(i);
+      }
+    }
+
+    // A life is only lost when the last ball is gone.
+    if (balls.isNotEmpty) return;
 
     lives--;
-    ballTrail.clear();
+    activePowerUps.clear();
 
     if (lives > 0) {
-      _parkBallAbovePaddle();
-      _applyLevelSpeed(); // keep current-level speed after a lost life
+      _clearTemporaryEffects();
+      _resetToBall();
+      _applyLevelSpeed();
       gameState = GameState.ready;
     } else {
       gameState = GameState.gameOver;
     }
   }
 
-  void _updateTrail() {
-    ballTrail.add(Offset(ball.x, ball.y));
-    if (ballTrail.length > _maxTrailLength) {
-      ballTrail.removeAt(0);
+  // ── Trail ──────────────────────────────────────────────────────────────────
+
+  void _updateTrails() {
+    for (int i = 0; i < balls.length; i++) {
+      if (i >= ballTrails.length) break; // guard: lengths must always match
+      final List<Offset> trail = ballTrails[i];
+      trail.add(Offset(balls[i].x, balls[i].y));
+      if (trail.length > _maxTrailLength) trail.removeAt(0);
     }
   }
 }
