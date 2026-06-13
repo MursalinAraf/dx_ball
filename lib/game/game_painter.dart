@@ -10,8 +10,6 @@ class GamePainter extends CustomPainter {
 
   final GameEngine engine;
 
-  // ── Shared HUD colours ─────────────────────────────────────────────────────
-
   static const Color _livesColor = Color(0xFFFF3B6B);
   static const Color _scoreColor = Color(0xFF5AD1FF);
   static const Color _scoreGlow  = Color(0xFF3BD1FF);
@@ -20,8 +18,8 @@ class GamePainter extends CustomPainter {
   void paint(Canvas canvas, Size size) {
     _drawBackground(canvas, size);
     _drawBricks(canvas);
+    _drawExplosions(canvas);
 
-    // Draw every ball with its own motion trail.
     for (int i = 0; i < engine.balls.length; i++) {
       if (i < engine.ballTrails.length) {
         _drawBallTrail(canvas, engine.ballTrails[i], engine.balls[i].radius);
@@ -29,6 +27,7 @@ class GamePainter extends CustomPainter {
       _drawBall(canvas, engine.balls[i]);
     }
 
+    _drawLaserBolts(canvas);
     _drawPowerUps(canvas);
     _drawPaddle(canvas);
     _drawHUD(canvas, size);
@@ -82,27 +81,43 @@ class GamePainter extends CustomPainter {
 
   void _drawPaddle(Canvas canvas) {
     final Paddle paddle = engine.paddle;
-    canvas.drawRRect(
-      RRect.fromRectAndRadius(
-        Rect.fromLTWH(paddle.leftEdge, paddle.topEdge, paddle.width, paddle.height),
-        const Radius.circular(7),
-      ),
-      Paint()..color = Colors.cyanAccent,
+    final RRect  rr     = RRect.fromRectAndRadius(
+      Rect.fromLTWH(paddle.leftEdge, paddle.topEdge, paddle.width, paddle.height),
+      const Radius.circular(7),
     );
+
+    // Pulsing glow when laser is armed.
+    if (engine.laserArmed) {
+      final double pulse = (engine.frameCount % 30) / 30.0;
+      canvas.drawRRect(
+        rr,
+        Paint()
+          ..color = const Color(0xFF3BD1FF).withValues(alpha: 0.25 + pulse * 0.35)
+          ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 14),
+      );
+    }
+
+    canvas.drawRRect(rr, Paint()..color = Colors.cyanAccent);
   }
 
   // ── Ball trail ─────────────────────────────────────────────────────────────
 
   void _drawBallTrail(Canvas canvas, List<Offset> trail, double ballRadius) {
     if (trail.isEmpty) return;
+
+    final Color trailColor = engine.fireballActive
+        ? const Color(0xFFFF8E3B)  // orange for fireball
+        : engine.bombBallActive
+            ? const Color(0xFFFFD23B) // gold for bomb
+            : const Color(0xFF3BD1FF); // default cyan
+
     final int len = trail.length;
     for (int i = 0; i < len; i++) {
       final double progress = (i + 1) / len;
       canvas.drawCircle(
         trail[i],
         ballRadius * (0.3 + progress * 0.7),
-        Paint()
-          ..color = const Color(0xFF3BD1FF).withValues(alpha: 0.05 + progress * 0.30),
+        Paint()..color = trailColor.withValues(alpha: 0.05 + progress * 0.30),
       );
     }
   }
@@ -112,19 +127,93 @@ class GamePainter extends CustomPainter {
   void _drawBall(Canvas canvas, Ball ball) {
     final Offset center = Offset(ball.x, ball.y);
 
-    canvas.drawCircle(
-      center, ball.radius,
-      Paint()
-        ..color = const Color(0x663BD1FF)
-        ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 15),
-    );
-    canvas.drawCircle(
-      center, ball.radius,
-      Paint()
-        ..color = const Color(0x995AD1FF)
-        ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 6),
-    );
-    canvas.drawCircle(center, ball.radius, Paint()..color = Colors.white);
+    if (engine.fireballActive) {
+      // Outer fire halo.
+      canvas.drawCircle(
+        center, ball.radius * 1.6,
+        Paint()
+          ..color = const Color(0xFFFF8E3B).withValues(alpha: 0.35)
+          ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 12),
+      );
+      // Cyan core.
+      canvas.drawCircle(
+        center, ball.radius,
+        Paint()..color = const Color(0xFF3BD1FF).withValues(alpha: 0.95),
+      );
+    } else if (engine.bombBallActive) {
+      // Golden glow.
+      canvas.drawCircle(
+        center, ball.radius,
+        Paint()
+          ..color = const Color(0xFFFFD23B).withValues(alpha: 0.55)
+          ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 10),
+      );
+      // Gold core.
+      canvas.drawCircle(center, ball.radius, Paint()..color = const Color(0xFFFFD23B));
+    } else {
+      // Normal ball.
+      canvas.drawCircle(
+        center, ball.radius,
+        Paint()
+          ..color = const Color(0x663BD1FF)
+          ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 15),
+      );
+      canvas.drawCircle(
+        center, ball.radius,
+        Paint()
+          ..color = const Color(0x995AD1FF)
+          ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 6),
+      );
+      canvas.drawCircle(center, ball.radius, Paint()..color = Colors.white);
+    }
+  }
+
+  // ── Laser bolts ────────────────────────────────────────────────────────────
+
+  void _drawLaserBolts(Canvas canvas) {
+    for (final LaserBolt bolt in engine.laserBolts) {
+      final Offset tip  = Offset(bolt.x, bolt.y);
+      final Offset base = Offset(bolt.x, bolt.y + LaserBolt.length);
+
+      // Glow halo.
+      canvas.drawLine(
+        tip, base,
+        Paint()
+          ..color = const Color(0xFF3BD1FF).withValues(alpha: 0.45)
+          ..strokeWidth = 7
+          ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 8),
+      );
+      // Bright core.
+      canvas.drawLine(
+        tip, base,
+        Paint()
+          ..color = Colors.white
+          ..strokeWidth = LaserBolt.width,
+      );
+    }
+  }
+
+  // ── Explosions ─────────────────────────────────────────────────────────────
+
+  void _drawExplosions(Canvas canvas) {
+    for (final Explosion e in engine.explosions) {
+      final double radius = e.progress * Explosion.maxRadius;
+      final double fade   = (1.0 - e.progress).clamp(0.0, 1.0);
+      final Offset center = Offset(e.x, e.y);
+
+      // Expanding outer ring.
+      canvas.drawCircle(
+        center, radius,
+        Paint()
+          ..color = const Color(0xFFFFD23B).withValues(alpha: fade * 0.5)
+          ..maskFilter = MaskFilter.blur(BlurStyle.normal, 20 * fade),
+      );
+      // Bright inner flash.
+      canvas.drawCircle(
+        center, radius * 0.45,
+        Paint()..color = Colors.white.withValues(alpha: fade * 0.7),
+      );
+    }
   }
 
   // ── Power-ups ──────────────────────────────────────────────────────────────
@@ -145,18 +234,13 @@ class GamePainter extends CustomPainter {
     );
     final RRect rounded = RRect.fromRectAndRadius(rect, const Radius.circular(8));
 
-    // Glow halo.
     canvas.drawRRect(
       rounded,
       Paint()
         ..color = color.withValues(alpha: 0.45)
         ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 12),
     );
-
-    // Dark fill so the label is readable against the background.
     canvas.drawRRect(rounded, Paint()..color = const Color(0xFF0A0B1A));
-
-    // Coloured border.
     canvas.drawRRect(
       rounded,
       Paint()
@@ -165,7 +249,6 @@ class GamePainter extends CustomPainter {
         ..strokeWidth = 1.5,
     );
 
-    // Centred label.
     final TextPainter tp = TextPainter(
       text: TextSpan(
         text: label,
@@ -189,6 +272,10 @@ class GamePainter extends CustomPainter {
     PowerUpType.growBall     => (const Color(0xFF3BFF8E), 'O'),
     PowerUpType.shrinkBall   => (const Color(0xFFFF8E3B), 'o'),
     PowerUpType.extraLife    => (const Color(0xFFFF3B6B), '+1'),
+    PowerUpType.laser        => (const Color(0xFF3BD1FF), 'LZR'),
+    PowerUpType.fireball     => (const Color(0xFFFF8E3B), 'FRB'),
+    PowerUpType.bombBall     => (const Color(0xFFFFD23B), 'BOM'),
+    PowerUpType.danger       => (const Color(0xFFFF3B6B), '!'),
   };
 
   // ── HUD ────────────────────────────────────────────────────────────────────
@@ -268,42 +355,26 @@ class GamePainter extends CustomPainter {
   void _drawGameOverOverlay(Canvas canvas, Size size) {
     _drawDimOverlay(canvas, size);
     _drawCenteredText(canvas, size,
-        text:      'GAME OVER',
-        color:     Colors.white,
-        fontSize:  32,
-        bold:      true,
-        glowColor: _livesColor,
-        glowRadius: 16,
-        yOffset:   -52);
+        text: 'GAME OVER', color: Colors.white, fontSize: 32, bold: true,
+        glowColor: _livesColor, glowRadius: 16, yOffset: -52);
     _drawCenteredText(canvas, size,
-        text:      'SCORE  ${engine.score.toString().padLeft(4, '0')}',
-        color:     _scoreColor,
-        fontSize:  16,
-        glowColor: _scoreGlow,
-        glowRadius: 8,
-        yOffset:   4);
+        text: 'SCORE  ${engine.score.toString().padLeft(4, '0')}',
+        color: _scoreColor, fontSize: 16,
+        glowColor: _scoreGlow, glowRadius: 8, yOffset: 4);
     _drawCenteredText(canvas, size,
-        text:    'TAP TO RESTART',
-        color:   const Color(0xFF7A85A8),
-        fontSize: 13,
-        yOffset:  40);
+        text: 'TAP TO RESTART', color: const Color(0xFF7A85A8),
+        fontSize: 13, yOffset: 40);
   }
 
   void _drawLevelCompleteOverlay(Canvas canvas, Size size) {
     _drawDimOverlay(canvas, size);
     _drawCenteredText(canvas, size,
-        text:      'LEVEL ${engine.currentLevel}',
-        color:     Colors.white,
-        fontSize:  28,
-        bold:      true,
-        glowColor: const Color(0xFF3BD1FF),
-        glowRadius: 16,
-        yOffset:   -28);
+        text: 'LEVEL ${engine.currentLevel}', color: Colors.white,
+        fontSize: 28, bold: true,
+        glowColor: const Color(0xFF3BD1FF), glowRadius: 16, yOffset: -28);
     _drawCenteredText(canvas, size,
-        text:    'TAP TO CONTINUE',
-        color:   const Color(0xFF7A85A8),
-        fontSize: 13,
-        yOffset:  16);
+        text: 'TAP TO CONTINUE', color: const Color(0xFF7A85A8),
+        fontSize: 13, yOffset: 16);
   }
 
   void _drawDimOverlay(Canvas canvas, Size size) {

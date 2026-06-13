@@ -13,6 +13,7 @@ enum GameState {
 // ─── PowerUpType ──────────────────────────────────────────────────────────────
 
 enum PowerUpType {
+  // ── Common (PR #7a) ────────────────────────────────────────────────────────
   growPaddle,
   shrinkPaddle,
   multiBall,
@@ -20,6 +21,11 @@ enum PowerUpType {
   growBall,
   shrinkBall,
   extraLife,
+  // ── Special / destructive (PR #7b) ────────────────────────────────────────
+  laser,     // armed paddle; tap-to-fire bolt
+  fireball,  // balls pass through bricks for 8 s
+  bombBall,  // every brick hit causes area blast for 6 s
+  danger,    // red capsule — instant game over if caught
 }
 
 // ─── Paddle ───────────────────────────────────────────────────────────────────
@@ -29,7 +35,7 @@ class Paddle {
 
   double leftEdge = 0;
   double topEdge  = 0;
-  double width;          // mutable: growPaddle / shrinkPaddle update it live
+  double width;
   final double height;
 
   double get centerX => leftEdge + width / 2;
@@ -42,7 +48,7 @@ class Ball {
 
   double x      = 0;
   double y      = 0;
-  double radius;         // mutable: growBall / shrinkBall update it live
+  double radius;
   double dx     = 0;
   double dy     = 0;
 }
@@ -81,6 +87,32 @@ class PowerUp {
   static const double fallSpeed = 140; // px / sec
 }
 
+// ─── LaserBolt ────────────────────────────────────────────────────────────────
+
+class LaserBolt {
+  LaserBolt({required this.x, required this.y});
+
+  double x;
+  double y; // tip of the bolt (moves upward)
+
+  static const double speed  = 800; // px / sec
+  static const double length = 22;  // visual height in px
+  static const double width  = 3;
+}
+
+// ─── Explosion ────────────────────────────────────────────────────────────────
+
+class Explosion {
+  Explosion({required this.x, required this.y});
+
+  final double x;
+  final double y;
+  double progress = 0; // 0 → 1 over [duration] seconds
+
+  static const double duration  = 0.4; // seconds
+  static const double maxRadius = 72;  // px at peak
+}
+
 // ─── GameEngine ───────────────────────────────────────────────────────────────
 
 class GameEngine {
@@ -91,20 +123,24 @@ class GameEngine {
   static const double _paddleBottomMargin = 60;
   static const double _minPaddleWidth     = 36;
   static const double _maxPaddleWidth     = 120;
-  static const double _growPaddleBonus    = 24;  // px added by growPaddle
-  static const double _shrinkPaddleStep   = 20;  // px removed per shrinkPaddle
-  static const double _growPaddleDuration = 10;  // seconds
+  static const double _growPaddleBonus    = 24;
+  static const double _shrinkPaddleStep   = 20;
+  static const double _growPaddleDuration = 10;
 
   static const double _normalBallRadius   = 7;
   static const double _shrunkBallRadius   = 4;
   static const double _initialBallDx      = 180.0;
   static const double _initialBallDy      = -320.0;
   static const double _slowBallFactor     = 0.7;
-  static const double _slowBallDuration   = 8;   // seconds
+  static const double _slowBallDuration   = 8;
+
+  static const double _laserArmedDuration   = 10; // seconds
+  static const double _fireballDuration     = 8;  // seconds
+  static const double _bombBallDuration     = 6;  // seconds
+  static const double _bombBlastRadius      = 60; // px
 
   static const int    _maxTrailLength     = 6;
   static const int    _startingLives      = 3;
-
   static const double _speedIncreasePerLevel = 0.08;
   static const double _maxSpeedMultiplier    = 2.0;
 
@@ -124,30 +160,32 @@ class GameEngine {
     Color(0xFF3BD1FF),
   ];
 
-  // Weighted pool — common types appear 2×; extraLife only 1× (rare).
+  // Weighted pool.
+  // Common types: 2× each  |  extraLife: 1× (rare)
+  // danger: 3× (medium)  |  laser/fireball/bombBall: 1× each (super rare)
   static const List<PowerUpType> _powerUpPool = [
-    PowerUpType.growPaddle,
-    PowerUpType.growPaddle,
-    PowerUpType.shrinkPaddle,
-    PowerUpType.shrinkPaddle,
-    PowerUpType.multiBall,
-    PowerUpType.multiBall,
-    PowerUpType.slowBall,
-    PowerUpType.slowBall,
-    PowerUpType.growBall,
-    PowerUpType.growBall,
-    PowerUpType.shrinkBall,
-    PowerUpType.shrinkBall,
+    PowerUpType.growPaddle,   PowerUpType.growPaddle,
+    PowerUpType.shrinkPaddle, PowerUpType.shrinkPaddle,
+    PowerUpType.multiBall,    PowerUpType.multiBall,
+    PowerUpType.slowBall,     PowerUpType.slowBall,
+    PowerUpType.growBall,     PowerUpType.growBall,
+    PowerUpType.shrinkBall,   PowerUpType.shrinkBall,
     PowerUpType.extraLife,
+    PowerUpType.danger,    PowerUpType.danger, PowerUpType.danger,
+    PowerUpType.laser,
+    PowerUpType.fireball,
+    PowerUpType.bombBall,
   ];
 
-  // ── Public state (read by GamePainter / GameScreen) ────────────────────────
+  // ── Public state ───────────────────────────────────────────────────────────
 
   final Paddle             paddle         = Paddle(width: _normalPaddleWidth, height: _paddleHeight);
   final List<Ball>         balls          = [];
   final List<List<Offset>> ballTrails     = [];
   final List<Brick>        bricks         = [];
   final List<PowerUp>      activePowerUps = [];
+  final List<LaserBolt>    laserBolts     = [];
+  final List<Explosion>    explosions     = [];
 
   GameState gameState    = GameState.ready;
   int       lives        = _startingLives;
@@ -155,25 +193,37 @@ class GameEngine {
   int       currentLevel = 1;
   int       frameCount   = 0;
 
+  // Expose special-mode flags so GamePainter can alter ball / paddle visuals.
+  bool get laserArmed     => _laserArmed;
+  bool get fireballActive => _fireballActive;
+  bool get bombBallActive => _bombBallActive;
+
   // ── Private ────────────────────────────────────────────────────────────────
 
   final Random _rng   = Random();
   Size _screenSize    = Size.zero;
   bool _isInitialized = false;
 
-  // Paddle-width effect state.
-  double _levelShrinkAmt   = 0;     // cumulative shrinkPaddle, level-wide
+  // Paddle-width effects.
+  double _levelShrinkAmt   = 0;
   bool   _growPaddleActive = false;
   double _growPaddleTimer  = 0;
 
-  // Ball effect state.
-  bool   _ballShrunk     = false;   // level-wide shrinkBall flag
+  // Ball effects.
+  bool   _ballShrunk     = false;
   bool   _slowBallActive = false;
   double _slowBallTimer  = 0;
 
+  // Special effects (PR #7b).
+  bool   _laserArmed     = false;
+  double _laserTimer     = 0;
+  bool   _fireballActive = false;
+  double _fireballTimer  = 0;
+  bool   _bombBallActive = false;
+  double _bombBallTimer  = 0;
+
   // ── Computed effective sizes ────────────────────────────────────────────────
 
-  // Effective paddle width = base − levelShrink + (growBonus if active), clamped.
   double get _effectivePaddleWidth {
     final double base     = _normalPaddleWidth - _levelShrinkAmt;
     final double withGrow = base + (_growPaddleActive ? _growPaddleBonus : 0);
@@ -185,18 +235,15 @@ class GameEngine {
 
   // ── Screen size ────────────────────────────────────────────────────────────
 
-  void setScreenSize(Size screenSize) {
-    if (screenSize == _screenSize) return;
-    _screenSize = screenSize;
+  void setScreenSize(Size size) {
+    if (size == _screenSize) return;
+    _screenSize = size;
 
-    if (!_isInitialized && screenSize != Size.zero) {
+    if (!_isInitialized && size != Size.zero) {
       _isInitialized = true;
       _placeObjectsAtStartPositions();
     }
-
-    if (screenSize != Size.zero) {
-      buildLevel(currentLevel);
-    }
+    if (size != Size.zero) buildLevel(currentLevel);
   }
 
   void _placeObjectsAtStartPositions() {
@@ -206,7 +253,6 @@ class GameEngine {
     _applyLevelSpeed();
   }
 
-  // Discards all balls and creates one fresh ball parked above the paddle.
   void _resetToBall() {
     balls.clear();
     ballTrails.clear();
@@ -245,9 +291,8 @@ class GameEngine {
     final double gameWidth  = _screenSize.width;
     final double brickWidth =
         (gameWidth * 0.92 - (_brickColumns - 1) * _brickGap) / _brickColumns;
-    final double totalGridWidth =
-        _brickColumns * brickWidth + (_brickColumns - 1) * _brickGap;
-    final double gridLeft = (gameWidth - totalGridWidth) / 2;
+    final double totalW   = _brickColumns * brickWidth + (_brickColumns - 1) * _brickGap;
+    final double gridLeft = (gameWidth - totalW) / 2;
 
     switch (((level - 1) % _totalPatterns) + 1) {
       case 1: _buildFullGrid(brickWidth, gridLeft);
@@ -261,9 +306,8 @@ class GameEngine {
 
   void _buildFromGrid(List<List<bool>> grid, double brickWidth, double gridLeft) {
     for (int row = 0; row < grid.length; row++) {
-      final List<bool> cols = grid[row];
-      for (int col = 0; col < cols.length; col++) {
-        if (!cols[col]) continue;
+      for (int col = 0; col < grid[row].length; col++) {
+        if (!grid[row][col]) continue;
         bricks.add(Brick(
           x:      gridLeft + col * (brickWidth + _brickGap),
           y:      _brickGridTopMargin + row * (_brickHeight + _brickGap),
@@ -319,12 +363,18 @@ class GameEngine {
 
   void updatePaddlePosition(double fingerX) {
     final double desiredLeft = fingerX - paddle.width / 2;
-    final double maxLeft     = _screenSize.width - paddle.width;
-    paddle.leftEdge = desiredLeft.clamp(0.0, maxLeft);
+    paddle.leftEdge = desiredLeft.clamp(0.0, _screenSize.width - paddle.width);
   }
 
   void launch() {
     if (gameState == GameState.ready) gameState = GameState.playing;
+  }
+
+  /// Called by GameScreen on every tap while in [GameState.playing].
+  /// Fires a laser bolt if the paddle is armed; otherwise no-op.
+  void tryFireLaser() {
+    if (!_laserArmed || gameState != GameState.playing) return;
+    laserBolts.add(LaserBolt(x: paddle.centerX, y: paddle.topEdge));
   }
 
   void advanceToNextLevel() {
@@ -349,24 +399,39 @@ class GameEngine {
   // ── Effect resets ──────────────────────────────────────────────────────────
 
   void _clearAllEffects() {
-    _levelShrinkAmt  = 0;
-    _ballShrunk      = false;
+    _levelShrinkAmt   = 0;
+    _ballShrunk       = false;
     _growPaddleActive = false;
     _growPaddleTimer  = 0;
-    _slowBallActive  = false;
-    _slowBallTimer   = 0;
+    _slowBallActive   = false;
+    _slowBallTimer    = 0;
+    _laserArmed       = false;
+    _laserTimer       = 0;
+    _fireballActive   = false;
+    _fireballTimer    = 0;
+    _bombBallActive   = false;
+    _bombBallTimer    = 0;
     activePowerUps.clear();
+    laserBolts.clear();
+    explosions.clear();
   }
 
-  // Only temporary (timed) effects clear on life loss.
-  // Level-wide modifiers (shrinkPaddle, shrinkBall) survive within the same level.
+  // Only timed effects clear on life loss; level-wide modifiers survive.
   void _clearTemporaryEffects() {
     _growPaddleActive = false;
     _growPaddleTimer  = 0;
-    _slowBallActive  = false;
-    _slowBallTimer   = 0;
+    _slowBallActive   = false;
+    _slowBallTimer    = 0;
+    _laserArmed       = false;
+    _laserTimer       = 0;
+    _fireballActive   = false;
+    _fireballTimer    = 0;
+    _bombBallActive   = false;
+    _bombBallTimer    = 0;
     paddle.width = _effectivePaddleWidth;
     paddle.leftEdge = paddle.leftEdge.clamp(0.0, _screenSize.width - paddle.width);
+    laserBolts.clear();
+    explosions.clear();
   }
 
   // ── Game loop ──────────────────────────────────────────────────────────────
@@ -387,6 +452,8 @@ class GameEngine {
     _bounceOffWalls();
     _handlePaddleCollisions();
     _handleBrickCollisions();
+    _updateLaserBolts(dt);
+    _updateExplosions(dt);
     _movePowerUps(dt);
     _collectPowerUps();
     _checkLevelComplete();
@@ -416,6 +483,30 @@ class GameEngine {
         }
         _slowBallActive = false;
         _slowBallTimer  = 0;
+      }
+    }
+
+    if (_laserArmed) {
+      _laserTimer -= dt;
+      if (_laserTimer <= 0) {
+        _laserArmed = false;
+        _laserTimer = 0;
+      }
+    }
+
+    if (_fireballActive) {
+      _fireballTimer -= dt;
+      if (_fireballTimer <= 0) {
+        _fireballActive = false;
+        _fireballTimer  = 0;
+      }
+    }
+
+    if (_bombBallActive) {
+      _bombBallTimer -= dt;
+      if (_bombBallTimer <= 0) {
+        _bombBallActive = false;
+        _bombBallTimer  = 0;
       }
     }
   }
@@ -456,7 +547,6 @@ class GameEngine {
 
       if (hitsTop && inWidth && notPassed) {
         b.y = paddle.topEdge - b.radius;
-
         final double hitOffset = ((b.x - paddle.leftEdge) / paddle.width) * 2 - 1;
         final double speed     = sqrt(b.dx * b.dx + b.dy * b.dy);
         b.dx = speed * hitOffset * 0.75;
@@ -465,34 +555,110 @@ class GameEngine {
     }
   }
 
-  // Each ball can destroy at most one brick per frame to prevent tunnelling.
   void _handleBrickCollisions() {
     for (final Ball b in balls) {
-      final double r = b.radius;
-      for (final Brick brick in bricks) {
-        if (!brick.isAlive) continue;
-
-        final bool inX = b.x >= brick.x - r && b.x <= brick.x + brick.width + r;
-        final bool inY = b.y >= brick.y - r && b.y <= brick.y + brick.height + r;
-        if (!inX || !inY) continue;
-
-        final double oLeft   = (b.x - (brick.x - r)).abs();
-        final double oRight  = ((brick.x + brick.width + r) - b.x).abs();
-        final double oTop    = (b.y - (brick.y - r)).abs();
-        final double oBottom = ((brick.y + brick.height + r) - b.y).abs();
-
-        if (min(oTop, oBottom) < min(oLeft, oRight)) {
-          b.dy = -b.dy;
-        } else {
-          b.dx = -b.dx;
-        }
-
-        brick.isAlive = false;
-        score += 10;
-        _trySpawnPowerUp(brick.x + brick.width / 2, brick.y + brick.height / 2);
-        break;
+      if (_fireballActive) {
+        _fireballBrickCollision(b);
+      } else {
+        _normalBrickCollision(b);
       }
     }
+  }
+
+  // Fireball: pass through and destroy every touched brick; no bounce, no spawns.
+  void _fireballBrickCollision(Ball b) {
+    final double r = b.radius;
+    for (final Brick brick in bricks) {
+      if (!brick.isAlive) continue;
+      final bool inX = b.x >= brick.x - r && b.x <= brick.x + brick.width + r;
+      final bool inY = b.y >= brick.y - r && b.y <= brick.y + brick.height + r;
+      if (inX && inY) {
+        brick.isAlive = false;
+        score += 10;
+      }
+    }
+  }
+
+  // Normal: one brick per frame, bounce, spawn power-up or trigger bomb.
+  void _normalBrickCollision(Ball b) {
+    final double r = b.radius;
+    for (final Brick brick in bricks) {
+      if (!brick.isAlive) continue;
+
+      final bool inX = b.x >= brick.x - r && b.x <= brick.x + brick.width + r;
+      final bool inY = b.y >= brick.y - r && b.y <= brick.y + brick.height + r;
+      if (!inX || !inY) continue;
+
+      final double oLeft   = (b.x - (brick.x - r)).abs();
+      final double oRight  = ((brick.x + brick.width + r) - b.x).abs();
+      final double oTop    = (b.y - (brick.y - r)).abs();
+      final double oBottom = ((brick.y + brick.height + r) - b.y).abs();
+
+      if (min(oTop, oBottom) < min(oLeft, oRight)) {
+        b.dy = -b.dy;
+      } else {
+        b.dx = -b.dx;
+      }
+
+      brick.isAlive = false;
+      score += 10;
+
+      final double cx = brick.x + brick.width / 2;
+      final double cy = brick.y + brick.height / 2;
+
+      if (_bombBallActive) {
+        _triggerExplosion(cx, cy);
+      } else {
+        _trySpawnPowerUp(cx, cy);
+      }
+      break;
+    }
+  }
+
+  // ── Laser bolts ────────────────────────────────────────────────────────────
+
+  void _updateLaserBolts(double dt) {
+    laserBolts.removeWhere((LaserBolt bolt) {
+      bolt.y -= LaserBolt.speed * dt;
+
+      if (bolt.y + LaserBolt.length < 0) return true; // left the screen
+
+      for (final Brick brick in bricks) {
+        if (!brick.isAlive) continue;
+        final bool inX = bolt.x >= brick.x && bolt.x <= brick.x + brick.width;
+        final bool inY = bolt.y <= brick.y + brick.height && bolt.y + LaserBolt.length >= brick.y;
+        if (inX && inY) {
+          brick.isAlive = false;
+          score += 10;
+          return true; // bolt is consumed
+        }
+      }
+      return false;
+    });
+  }
+
+  // ── Bomb explosion ─────────────────────────────────────────────────────────
+
+  void _triggerExplosion(double cx, double cy) {
+    explosions.add(Explosion(x: cx, y: cy));
+
+    for (final Brick brick in bricks) {
+      if (!brick.isAlive) continue;
+      final double bcx  = brick.x + brick.width / 2;
+      final double bcy  = brick.y + brick.height / 2;
+      final double dist = sqrt((bcx - cx) * (bcx - cx) + (bcy - cy) * (bcy - cy));
+      if (dist <= _bombBlastRadius) {
+        brick.isAlive = false;
+        score += 10;
+      }
+    }
+  }
+
+  void _updateExplosions(double dt) {
+    explosions.removeWhere((Explosion e) {
+      e.progress += dt / Explosion.duration;
+      return e.progress >= 1.0;
+    });
   }
 
   // ── Power-up spawning ──────────────────────────────────────────────────────
@@ -515,21 +681,38 @@ class GameEngine {
   }
 
   void _collectPowerUps() {
+    bool dangerHit = false;
+
     activePowerUps.removeWhere((PowerUp p) {
+      if (dangerHit) return true; // clear remaining after game over
+
       if (p.y > _screenSize.height + PowerUp.height) return true; // missed
 
-      // AABB — p.x/p.y is the capsule centre.
       final bool overlapX = p.x + PowerUp.width / 2  >= paddle.leftEdge &&
                             p.x - PowerUp.width / 2  <= paddle.leftEdge + paddle.width;
       final bool overlapY = p.y + PowerUp.height / 2 >= paddle.topEdge &&
                             p.y - PowerUp.height / 2 <= paddle.topEdge + paddle.height;
 
       if (overlapX && overlapY) {
-        _applyPowerUp(p.type);
+        if (p.type == PowerUpType.danger) {
+          dangerHit = true;
+        } else {
+          _applyPowerUp(p.type);
+        }
         return true;
       }
       return false;
     });
+
+    if (dangerHit) {
+      lives     = 0;
+      gameState = GameState.gameOver;
+      balls.clear();
+      ballTrails.clear();
+      activePowerUps.clear();
+      laserBolts.clear();
+      explosions.clear();
+    }
   }
 
   void _applyPowerUp(PowerUpType type) {
@@ -549,7 +732,6 @@ class GameEngine {
         _spawnExtraBalls();
 
       case PowerUpType.slowBall:
-        // Only scale speeds on first activation; re-collecting just refreshes timer.
         if (!_slowBallActive) {
           for (final Ball b in balls) {
             b.dx *= _slowBallFactor;
@@ -560,7 +742,6 @@ class GameEngine {
         _slowBallTimer  = _slowBallDuration;
 
       case PowerUpType.growBall:
-        // Cancels shrinkBall; returns all balls to normal radius.
         _ballShrunk = false;
         for (final Ball b in balls) {
           b.radius = _normalBallRadius;
@@ -574,6 +755,21 @@ class GameEngine {
 
       case PowerUpType.extraLife:
         lives++;
+
+      case PowerUpType.laser:
+        _laserArmed = true;
+        _laserTimer = _laserArmedDuration;
+
+      case PowerUpType.fireball:
+        _fireballActive = true;
+        _fireballTimer  = _fireballDuration;
+
+      case PowerUpType.bombBall:
+        _bombBallActive = true;
+        _bombBallTimer  = _bombBallDuration;
+
+      case PowerUpType.danger:
+        break; // handled in _collectPowerUps before reaching here
     }
   }
 
@@ -589,7 +785,6 @@ class GameEngine {
       nb.y  = src.y;
       nb.dx = speed * cos(angle + offset);
       nb.dy = speed * sin(angle + offset);
-      // Match the active slow state so new balls are not faster than existing ones.
       if (_slowBallActive) {
         nb.dx *= _slowBallFactor;
         nb.dy *= _slowBallFactor;
@@ -605,10 +800,11 @@ class GameEngine {
     if (bricks.isNotEmpty && bricks.every((b) => !b.isAlive)) {
       currentLevel++;
       gameState = GameState.levelComplete;
-      // Clear so the update loop stays safe after the state change.
       balls.clear();
       ballTrails.clear();
       activePowerUps.clear();
+      laserBolts.clear();
+      explosions.clear();
     }
   }
 
@@ -617,7 +813,6 @@ class GameEngine {
   void _handleBallsOutOfBounds() {
     if (gameState != GameState.playing) return;
 
-    // Remove individual balls that fell off the bottom.
     for (int i = balls.length - 1; i >= 0; i--) {
       if (balls[i].y >= _screenSize.height + balls[i].radius) {
         balls.removeAt(i);
@@ -625,11 +820,12 @@ class GameEngine {
       }
     }
 
-    // A life is only lost when the last ball is gone.
     if (balls.isNotEmpty) return;
 
     lives--;
     activePowerUps.clear();
+    laserBolts.clear();
+    explosions.clear();
 
     if (lives > 0) {
       _clearTemporaryEffects();
@@ -645,7 +841,7 @@ class GameEngine {
 
   void _updateTrails() {
     for (int i = 0; i < balls.length; i++) {
-      if (i >= ballTrails.length) break; // guard: lengths must always match
+      if (i >= ballTrails.length) break;
       final List<Offset> trail = ballTrails[i];
       trail.add(Offset(balls[i].x, balls[i].y));
       if (trail.length > _maxTrailLength) trail.removeAt(0);

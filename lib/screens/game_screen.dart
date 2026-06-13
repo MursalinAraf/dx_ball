@@ -60,8 +60,8 @@ class _GameScreenState extends State<GameScreen>
         // Level transition overlay — advance to next level.
         _engine.advanceToNextLevel();
       case GameState.playing:
-        // Tap does nothing mid-game; only drag matters.
-        break;
+        // While laser is armed, tap fires a bolt; otherwise no-op.
+        _engine.tryFireLaser();
     }
   }
 
