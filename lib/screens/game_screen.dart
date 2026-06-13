@@ -8,11 +8,9 @@ import '../game/game_painter.dart';
 ///
 /// Responsibilities:
 ///   • own the [Ticker] that drives the 60 fps loop
-///   • forward input (drag / tap) to [GameEngine]
-///   • constrain the game area to a phone-like width on wide screens
+///   • route tap / drag input to [GameEngine] based on current [GameState]
+///   • constrain the game area to a phone-like max width on wide screens
 ///   • pass the constrained game size to [GameEngine]
-///
-/// All game state lives in [GameEngine]; all drawing lives in [GamePainter].
 class GameScreen extends StatefulWidget {
   const GameScreen({super.key});
 
@@ -22,8 +20,7 @@ class GameScreen extends StatefulWidget {
 
 class _GameScreenState extends State<GameScreen>
     with SingleTickerProviderStateMixin {
-  // On screens wider than this (e.g. web / tablet), the game is centred and
-  // the sides are left as dark empty space, so proportions stay phone-like.
+  /// Game column is capped at this width; sides stay dark on wide screens.
   static const double _maxGameWidth = 450;
 
   late final GameEngine _engine;
@@ -48,14 +45,30 @@ class _GameScreenState extends State<GameScreen>
     setState(() {});
   }
 
-  void _onTapDown(TapDownDetails details) {
-    _engine.launch();
+  // ── Input ──────────────────────────────────────────────────────────────────
+
+  /// Routes a tap to the correct engine action based on the current game state.
+  void _handleTap() {
+    switch (_engine.gameState) {
+      case GameState.ready:
+        // Ball is waiting — launch it.
+        _engine.launch();
+      case GameState.gameOver:
+      case GameState.won:
+        // Overlay is showing — start a fresh game.
+        _engine.restart();
+      case GameState.playing:
+        // Tap does nothing mid-game; only drag matters.
+        break;
+    }
   }
 
-  void _onPanStart(DragStartDetails details) {
-    _engine.launch();
-  }
+  void _onTapDown(TapDownDetails _) => _handleTap();
 
+  void _onPanStart(DragStartDetails _) => _handleTap();
+
+  /// Paddle follows the finger at all times (including ready/overlay states
+  /// so the player can reposition before tapping to launch).
   void _onPanUpdate(DragUpdateDetails details) {
     _engine.updatePaddlePosition(details.localPosition.dx);
   }
@@ -70,20 +83,14 @@ class _GameScreenState extends State<GameScreen>
   Widget build(BuildContext context) {
     final Size screenSize = MediaQuery.sizeOf(context);
 
-    // Cap the game width at _maxGameWidth; on a phone it equals the screen width.
     final double gameWidth = screenSize.width.clamp(0.0, _maxGameWidth);
     final Size gameSize = Size(gameWidth, screenSize.height);
 
-    // Engine must know the game area dimensions, not the raw browser dimensions.
     _engine.setScreenSize(gameSize);
 
     return Scaffold(
-      // Dark background fills the full screen; side gutters on wide displays
-      // are automatically this colour.
       backgroundColor: const Color(0xFF05060F),
       body: Center(
-        // SizedBox pins the game column to exactly gameWidth × full height,
-        // so everything — paddle, ball, bricks — lives in this column.
         child: SizedBox(
           width: gameWidth,
           height: screenSize.height,
