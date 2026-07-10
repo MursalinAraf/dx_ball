@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/scheduler.dart';
 
+import '../game/background_painter.dart';
 import '../game/game_engine.dart';
 import '../game/game_painter.dart';
 import '../services/high_score_service.dart';
@@ -8,10 +9,13 @@ import '../services/high_score_service.dart';
 /// The single screen of the game.
 ///
 /// Responsibilities:
-///   • own the [Ticker] that drives the 60 fps loop
-///   • route tap / drag input to [GameEngine] based on current [GameState]
-///   • constrain the game area to a phone-like max width on wide screens
-///   • pass the constrained game size to [GameEngine]
+///   • owns the [Ticker] that drives the 60 fps game loop
+///   • owns a separate [AnimationController] that drives background animations
+///     (decoupled from game fps so backgrounds animate even on overlays)
+///   • routes tap / drag input to [GameEngine] based on current [GameState]
+///   • constrains the game area to a phone-like max width on wide screens
+///   • composes [BackgroundPainter] + [GamePainter] in a Stack so the
+///     background has a well-defined size via Positioned.fill
 class GameScreen extends StatefulWidget {
   const GameScreen({super.key});
 
@@ -20,13 +24,14 @@ class GameScreen extends StatefulWidget {
 }
 
 class _GameScreenState extends State<GameScreen>
-    with SingleTickerProviderStateMixin {
+    with TickerProviderStateMixin {
   /// Game column is capped at this width; sides stay dark on wide screens.
   static const double _maxGameWidth = 450;
 
-  late final GameEngine       _engine;
-  late final Ticker           _ticker;
-  final      HighScoreService _highScoreService = HighScoreService();
+  late final GameEngine          _engine;
+  late final Ticker              _ticker;
+  late final AnimationController _bgController;
+  final      HighScoreService    _highScoreService = HighScoreService();
 
   Duration  _previousTickTime = Duration.zero;
   GameState _prevGameState    = GameState.ready;
@@ -36,6 +41,12 @@ class _GameScreenState extends State<GameScreen>
     super.initState();
     _engine = GameEngine();
     _ticker = createTicker(_onTick)..start();
+
+    // Background animation: full cycle in 10 s, repeating.
+    _bgController = AnimationController(
+      vsync:    this,
+      duration: const Duration(seconds: 10),
+    )..repeat();
 
     // Load persisted high score without blocking the game loop.
     _highScoreService.getHighScore().then((int saved) {
@@ -63,30 +74,18 @@ class _GameScreenState extends State<GameScreen>
 
   // ── Input ──────────────────────────────────────────────────────────────────
 
-  /// Routes a tap to the correct engine action based on the current game state.
   void _handleTap() {
     switch (_engine.gameState) {
-      case GameState.ready:
-        // Ball is waiting — launch it.
-        _engine.launch();
-      case GameState.gameOver:
-        // Overlay is showing — start a fresh game.
-        _engine.restart();
-      case GameState.levelComplete:
-        // Level transition overlay — advance to next level.
-        _engine.advanceToNextLevel();
-      case GameState.playing:
-        // While laser is armed, tap fires a bolt; otherwise no-op.
-        _engine.tryFireLaser();
+      case GameState.ready:         _engine.launch();
+      case GameState.gameOver:      _engine.restart();
+      case GameState.levelComplete: _engine.advanceToNextLevel();
+      case GameState.playing:       _engine.tryFireLaser();
     }
   }
 
-  void _onTapDown(TapDownDetails _) => _handleTap();
-
+  void _onTapDown(TapDownDetails _)    => _handleTap();
   void _onPanStart(DragStartDetails _) => _handleTap();
 
-  /// Paddle follows the finger at all times (including ready/overlay states
-  /// so the player can reposition before tapping to launch).
   void _onPanUpdate(DragUpdateDetails details) {
     _engine.updatePaddlePosition(details.localPosition.dx);
   }
@@ -94,15 +93,15 @@ class _GameScreenState extends State<GameScreen>
   @override
   void dispose() {
     _ticker.dispose();
+    _bgController.dispose();
     super.dispose();
   }
 
   @override
   Widget build(BuildContext context) {
-    final Size screenSize = MediaQuery.sizeOf(context);
-
-    final double gameWidth = screenSize.width.clamp(0.0, _maxGameWidth);
-    final Size gameSize = Size(gameWidth, screenSize.height);
+    final Size   screenSize = MediaQuery.sizeOf(context);
+    final double gameWidth  = screenSize.width.clamp(0.0, _maxGameWidth);
+    final Size   gameSize   = Size(gameWidth, screenSize.height);
 
     _engine.setScreenSize(gameSize);
 
@@ -110,15 +109,32 @@ class _GameScreenState extends State<GameScreen>
       backgroundColor: const Color(0xFF05060F),
       body: Center(
         child: SizedBox(
-          width: gameWidth,
+          width:  gameWidth,
           height: screenSize.height,
-          child: GestureDetector(
-            onTapDown: _onTapDown,
-            onPanStart: _onPanStart,
-            onPanUpdate: _onPanUpdate,
-            child: CustomPaint(
-              painter: GamePainter(engine: _engine),
-            ),
+          child: Stack(
+            children: <Widget>[
+              // ── Background layer — MUST be first (renders behind gameplay) ──
+              Positioned.fill(
+                child: CustomPaint(
+                  painter: BackgroundPainter(
+                    theme:     levelTheme(_engine.currentLevel),
+                    animValue: _bgController.value,
+                  ),
+                ),
+              ),
+
+              // ── Gameplay layer — input + all game elements ──────────────────
+              Positioned.fill(
+                child: GestureDetector(
+                  onTapDown:   _onTapDown,
+                  onPanStart:  _onPanStart,
+                  onPanUpdate: _onPanUpdate,
+                  child: CustomPaint(
+                    painter: GamePainter(engine: _engine),
+                  ),
+                ),
+              ),
+            ],
           ),
         ),
       ),
