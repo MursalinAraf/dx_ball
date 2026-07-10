@@ -125,12 +125,17 @@ class _GameScreenState extends State<GameScreen>
 
               // ── Gameplay layer — input + all game elements ──────────────────
               Positioned.fill(
-                child: GestureDetector(
-                  onTapDown:   _onTapDown,
-                  onPanStart:  _onPanStart,
-                  onPanUpdate: _onPanUpdate,
-                  child: CustomPaint(
-                    painter: GamePainter(engine: _engine),
+                child: ClipRect(
+                  child: Transform.translate(
+                    offset: _engine.shakeOffset,
+                    child: GestureDetector(
+                      onTapDown:   _onTapDown,
+                      onPanStart:  _onPanStart,
+                      onPanUpdate: _onPanUpdate,
+                      child: CustomPaint(
+                        painter: GamePainter(engine: _engine),
+                      ),
+                    ),
                   ),
                 ),
               ),

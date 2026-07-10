@@ -28,6 +28,7 @@ class GamePainter extends CustomPainter {
     _drawBricks(canvas);
     _drawExplosions(canvas);
     _drawParticles(canvas);
+    _drawFloatingTexts(canvas);
 
     for (int i = 0; i < engine.balls.length; i++) {
       if (i < engine.ballTrails.length) {
@@ -212,6 +213,15 @@ class GamePainter extends CustomPainter {
         ..color      = const Color(0xFF00FFFF).withValues(alpha: 0.18)
         ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 12));
 
+    // Power-up pickup flash pulse.
+    if (engine.paddlePulse > 0) {
+      final double pulse = engine.paddlePulse;
+      canvas.drawRRect(rr,
+        Paint()
+          ..color      = engine.lastPowerUpColor.withValues(alpha: pulse * 0.50)
+          ..maskFilter = MaskFilter.blur(BlurStyle.normal, 18 * pulse));
+    }
+
     // Extra pulsing glow when laser is armed.
     if (engine.laserArmed) {
       final double pulse = (engine.frameCount % 30) / 30.0;
@@ -261,6 +271,30 @@ class GamePainter extends CustomPainter {
             ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 6));
       }
       canvas.drawCircle(trail[i], radius, Paint()..color = trailColor.withValues(alpha: alpha));
+    }
+  }
+
+  // ── Floating score texts ───────────────────────────────────────────────────
+
+  void _drawFloatingTexts(Canvas canvas) {
+    for (final FloatingText ft in engine.floatingTexts) {
+      final double alpha = ft.life.clamp(0.0, 1.0);
+      final TextPainter tp = TextPainter(
+        text: TextSpan(
+          text: ft.text,
+          style: TextStyle(
+            color:      ft.color.withValues(alpha: alpha),
+            fontSize:   13,
+            fontWeight: FontWeight.bold,
+            fontFamily: 'monospace',
+            shadows:    <Shadow>[
+              Shadow(color: ft.color.withValues(alpha: alpha * 0.7), blurRadius: 8),
+            ],
+          ),
+        ),
+        textDirection: TextDirection.ltr,
+      )..layout();
+      tp.paint(canvas, Offset(ft.x - tp.width / 2, ft.y - tp.height / 2));
     }
   }
 
@@ -568,7 +602,15 @@ class GamePainter extends CustomPainter {
   }
 
   void _drawDimOverlay(Canvas canvas, Size size) {
-    canvas.drawRect(Offset.zero & size, Paint()..color = const Color(0xE605060F));
+    final double fade = engine.overlayFade;
+    if (fade <= 0) return;
+    canvas.drawRect(
+      Offset.zero & size,
+      Paint()..color = Color.fromARGB(
+        (0xE6 * fade).round().clamp(0, 255),
+        0x06, 0x06, 0x0F,
+      ),
+    );
   }
 
   void _drawOverlaySeparator(Canvas canvas, Size size, {required double yOffset}) {

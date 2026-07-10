@@ -134,6 +134,21 @@ class Particle {
   final double size;
 }
 
+// ─── FloatingText ─────────────────────────────────────────────────────────────
+
+class FloatingText {
+  FloatingText({required this.x, required this.y, required this.text, required this.color});
+
+  double x;
+  double y;
+  final String text;
+  final Color  color;
+  double life = 1.0; // 1.0 (fresh) → 0.0 (dead)
+
+  static const double duration  = 0.9; // seconds until fully faded
+  static const double riseSpeed = 55;  // px / sec upward
+}
+
 // ─── GameEngine ───────────────────────────────────────────────────────────────
 
 class GameEngine {
@@ -212,6 +227,7 @@ class GameEngine {
   final List<LaserBolt>    laserBolts     = [];
   final List<Explosion>    explosions     = [];
   final List<Particle>     particles      = [];
+  final List<FloatingText> floatingTexts  = [];
 
   GameState gameState    = GameState.ready;
   int       lives        = _startingLives;
@@ -224,9 +240,13 @@ class GameEngine {
   bool isNewHighScore = false;
 
   // Expose special-mode flags so GamePainter can alter ball / paddle visuals.
-  bool get laserArmed     => _laserArmed;
-  bool get fireballActive => _fireballActive;
-  bool get bombBallActive => _bombBallActive;
+  bool   get laserArmed       => _laserArmed;
+  bool   get fireballActive   => _fireballActive;
+  bool   get bombBallActive   => _bombBallActive;
+  Offset get shakeOffset      => Offset(_shakeX, _shakeY);
+  double get overlayFade      => _overlayFade;
+  double get paddlePulse      => _paddlePulse;
+  Color  get lastPowerUpColor => _lastPowerUpColor;
 
   // ── Private ────────────────────────────────────────────────────────────────
 
@@ -251,6 +271,18 @@ class GameEngine {
   double _fireballTimer  = 0;
   bool   _bombBallActive = false;
   double _bombBallTimer  = 0;
+
+  // Screen shake.
+  double _shakeMagnitude = 0;
+  double _shakeX         = 0;
+  double _shakeY         = 0;
+
+  // Overlay fade (0 → 1 as game-over / level-complete fades in).
+  double _overlayFade = 0;
+
+  // Power-up pickup pulse visual.
+  double _paddlePulse     = 0;
+  Color  _lastPowerUpColor = const Color(0xFF3BD1FF);
 
   // ── Computed effective sizes ────────────────────────────────────────────────
 
@@ -457,6 +489,7 @@ class GameEngine {
     laserBolts.clear();
     explosions.clear();
     particles.clear();
+    floatingTexts.clear();
   }
 
   // Only timed effects clear on life loss; level-wide modifiers survive.
@@ -481,14 +514,19 @@ class GameEngine {
 
   void update(Duration deltaTime) {
     frameCount++;
+    final double dt = deltaTime.inMicroseconds / 1e6;
+
+    // Run every frame regardless of state.
+    _updateShake(dt);
+    _updateOverlayFade(dt);
+    _updateFloatingTexts(dt);
+    _updatePaddlePulse(dt);
 
     if (gameState == GameState.ready) {
       _parkBallsAbovePaddle();
       return;
     }
     if (gameState != GameState.playing) return;
-
-    final double dt = deltaTime.inMicroseconds / 1e6;
 
     _tickTimers(dt);
     _moveBalls(dt);
@@ -503,6 +541,49 @@ class GameEngine {
     _handleBallsOutOfBounds();
     _updateTrails();
     _updateParticles(dt);
+  }
+
+  void _triggerShake(double magnitude) {
+    if (magnitude > _shakeMagnitude) _shakeMagnitude = magnitude;
+  }
+
+  void _spawnFloatingText(double x, double y, String text, Color color) {
+    floatingTexts.add(FloatingText(x: x, y: y, text: text, color: color));
+  }
+
+  void _updateShake(double dt) {
+    if (_shakeMagnitude > 0.5) {
+      _shakeMagnitude -= _shakeMagnitude * 8.0 * dt;
+      _shakeX = (_rng.nextDouble() * 2 - 1) * _shakeMagnitude;
+      _shakeY = (_rng.nextDouble() * 2 - 1) * _shakeMagnitude;
+    } else {
+      _shakeMagnitude = 0;
+      _shakeX = 0;
+      _shakeY = 0;
+    }
+  }
+
+  void _updateOverlayFade(double dt) {
+    final bool show = gameState == GameState.gameOver || gameState == GameState.levelComplete;
+    if (show) {
+      _overlayFade = (_overlayFade + dt * 4.0).clamp(0.0, 1.0);
+    } else {
+      _overlayFade = 0.0;
+    }
+  }
+
+  void _updateFloatingTexts(double dt) {
+    floatingTexts.removeWhere((FloatingText ft) {
+      ft.y    -= FloatingText.riseSpeed * dt;
+      ft.life -= dt / FloatingText.duration;
+      return ft.life <= 0;
+    });
+  }
+
+  void _updatePaddlePulse(double dt) {
+    if (_paddlePulse > 0) {
+      _paddlePulse = (_paddlePulse - dt * 3.0).clamp(0.0, 1.0);
+    }
   }
 
   // ── Timers ─────────────────────────────────────────────────────────────────
@@ -620,10 +701,11 @@ class GameEngine {
       if (inX && inY) {
         brick.isAlive = false;
         score += 10;
-        spawnParticles(
-          brick.x + brick.width / 2, brick.y + brick.height / 2,
-          brick.color, 6, // smaller burst; fireball can kill many bricks at once
-        );
+        final double cx = brick.x + brick.width / 2;
+        final double cy = brick.y + brick.height / 2;
+        spawnParticles(cx, cy, brick.color, 6);
+        _triggerShake(2.0);
+        _spawnFloatingText(cx, cy, '+10', brick.color);
       }
     }
   }
@@ -656,6 +738,8 @@ class GameEngine {
       final double cy = brick.y + brick.height / 2;
 
       spawnParticles(cx, cy, brick.color, 12);
+      _triggerShake(2.5);
+      _spawnFloatingText(cx, cy, '+10', brick.color);
 
       if (_bombBallActive) {
         _triggerExplosion(cx, cy);
@@ -681,10 +765,11 @@ class GameEngine {
         if (inX && inY) {
           brick.isAlive = false;
           score += 10;
-          spawnParticles(
-            brick.x + brick.width / 2, brick.y + brick.height / 2,
-            brick.color, 10,
-          );
+          final double cx = brick.x + brick.width / 2;
+          final double cy = brick.y + brick.height / 2;
+          spawnParticles(cx, cy, brick.color, 10);
+          _triggerShake(2.0);
+          _spawnFloatingText(cx, cy, '+10', brick.color);
           return true; // bolt is consumed
         }
       }
@@ -696,7 +781,8 @@ class GameEngine {
 
   void _triggerExplosion(double cx, double cy) {
     explosions.add(Explosion(x: cx, y: cy));
-    spawnParticles(cx, cy, const Color(0xFFFFD23B), 20); // gold burst
+    spawnParticles(cx, cy, const Color(0xFFFFD23B), 20);
+    _triggerShake(4.0);
 
     for (final Brick brick in bricks) {
       if (!brick.isAlive) continue;
@@ -706,6 +792,7 @@ class GameEngine {
       if (dist <= _bombBlastRadius) {
         brick.isAlive = false;
         score += 10;
+        _spawnFloatingText(bcx, bcy, '+10', const Color(0xFFFFD23B));
       }
     }
   }
@@ -756,6 +843,8 @@ class GameEngine {
           dangerHit = true;
         } else {
           spawnParticles(p.x, p.y, p.color, 10);
+          _paddlePulse     = 1.0;
+          _lastPowerUpColor = p.color;
           _applyPowerUp(p.type);
         }
         return true;
@@ -764,6 +853,7 @@ class GameEngine {
     });
 
     if (dangerHit) {
+      _triggerShake(9.0);
       lives = 0;
       _checkHighScore();
       gameState = GameState.gameOver;
@@ -773,6 +863,7 @@ class GameEngine {
       laserBolts.clear();
       explosions.clear();
       particles.clear();
+      floatingTexts.clear();
     }
   }
 
@@ -867,6 +958,7 @@ class GameEngine {
       laserBolts.clear();
       explosions.clear();
       particles.clear();
+      floatingTexts.clear();
     }
   }
 
@@ -885,10 +977,12 @@ class GameEngine {
     if (balls.isNotEmpty) return;
 
     lives--;
+    _triggerShake(5.5);
     activePowerUps.clear();
     laserBolts.clear();
     explosions.clear();
     particles.clear();
+    floatingTexts.clear();
 
     if (lives > 0) {
       _clearTemporaryEffects();
