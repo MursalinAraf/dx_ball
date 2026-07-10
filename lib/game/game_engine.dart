@@ -75,11 +75,12 @@ class Brick {
 // ─── PowerUp ──────────────────────────────────────────────────────────────────
 
 class PowerUp {
-  PowerUp({required this.x, required this.y, required this.type});
+  PowerUp({required this.x, required this.y, required this.type, required this.color});
 
   double x;
   double y;
   final PowerUpType type;
+  final Color       color; // used for the collection particle burst
 
   static const double width     = 22;
   static const double height    = 16;
@@ -112,6 +113,27 @@ class Explosion {
   static const double maxRadius = 72;  // px at peak
 }
 
+// ─── Particle ─────────────────────────────────────────────────────────────────
+
+class Particle {
+  Particle({
+    required this.x,
+    required this.y,
+    required this.dx,
+    required this.dy,
+    required this.color,
+    required this.size,
+  });
+
+  double x;
+  double y;
+  double dx;
+  double dy;
+  double life = 1.0; // 1.0 (fresh) → 0.0 (dead)
+  final Color  color;
+  final double size;
+}
+
 // ─── GameEngine ───────────────────────────────────────────────────────────────
 
 class GameEngine {
@@ -138,8 +160,12 @@ class GameEngine {
   static const double _bombBallDuration     = 6;  // seconds
   static const double _bombBlastRadius      = 60; // px
 
-  static const int    _maxTrailLength     = 6;
+  static const int    _maxTrailLength     = 10; // increased for smoother trail
   static const int    _startingLives      = 3;
+
+  static const int    _maxParticles       = 200;
+  static const double _particleGravity    = 260; // px/s² downward pull
+  static const double _particleDecay      = 1.8; // life units lost per second
   static const double _speedIncreasePerLevel = 0.08;
   static const double _maxSpeedMultiplier    = 2.0;
 
@@ -185,6 +211,7 @@ class GameEngine {
   final List<PowerUp>      activePowerUps = [];
   final List<LaserBolt>    laserBolts     = [];
   final List<Explosion>    explosions     = [];
+  final List<Particle>     particles      = [];
 
   GameState gameState    = GameState.ready;
   int       lives        = _startingLives;
@@ -429,6 +456,7 @@ class GameEngine {
     activePowerUps.clear();
     laserBolts.clear();
     explosions.clear();
+    particles.clear();
   }
 
   // Only timed effects clear on life loss; level-wide modifiers survive.
@@ -474,6 +502,7 @@ class GameEngine {
     _checkLevelComplete();
     _handleBallsOutOfBounds();
     _updateTrails();
+    _updateParticles(dt);
   }
 
   // ── Timers ─────────────────────────────────────────────────────────────────
@@ -566,6 +595,7 @@ class GameEngine {
         final double speed     = sqrt(b.dx * b.dx + b.dy * b.dy);
         b.dx = speed * hitOffset * 0.75;
         b.dy = -sqrt(max(0, speed * speed - b.dx * b.dx));
+        spawnParticles(b.x, paddle.topEdge, const Color(0xFF3BD1FF), 5);
       }
     }
   }
@@ -590,6 +620,10 @@ class GameEngine {
       if (inX && inY) {
         brick.isAlive = false;
         score += 10;
+        spawnParticles(
+          brick.x + brick.width / 2, brick.y + brick.height / 2,
+          brick.color, 6, // smaller burst; fireball can kill many bricks at once
+        );
       }
     }
   }
@@ -621,6 +655,8 @@ class GameEngine {
       final double cx = brick.x + brick.width / 2;
       final double cy = brick.y + brick.height / 2;
 
+      spawnParticles(cx, cy, brick.color, 12);
+
       if (_bombBallActive) {
         _triggerExplosion(cx, cy);
       } else {
@@ -645,6 +681,10 @@ class GameEngine {
         if (inX && inY) {
           brick.isAlive = false;
           score += 10;
+          spawnParticles(
+            brick.x + brick.width / 2, brick.y + brick.height / 2,
+            brick.color, 10,
+          );
           return true; // bolt is consumed
         }
       }
@@ -656,6 +696,7 @@ class GameEngine {
 
   void _triggerExplosion(double cx, double cy) {
     explosions.add(Explosion(x: cx, y: cy));
+    spawnParticles(cx, cy, const Color(0xFFFFD23B), 20); // gold burst
 
     for (final Brick brick in bricks) {
       if (!brick.isAlive) continue;
@@ -680,10 +721,12 @@ class GameEngine {
 
   void _trySpawnPowerUp(double cx, double cy) {
     if (_rng.nextDouble() > _powerUpSpawnChance) return;
+    final PowerUpType type = _powerUpPool[_rng.nextInt(_powerUpPool.length)];
     activePowerUps.add(PowerUp(
-      x:    cx,
-      y:    cy,
-      type: _powerUpPool[_rng.nextInt(_powerUpPool.length)],
+      x:     cx,
+      y:     cy,
+      type:  type,
+      color: _powerUpParticleColor(type),
     ));
   }
 
@@ -712,6 +755,7 @@ class GameEngine {
         if (p.type == PowerUpType.danger) {
           dangerHit = true;
         } else {
+          spawnParticles(p.x, p.y, p.color, 10);
           _applyPowerUp(p.type);
         }
         return true;
@@ -728,6 +772,7 @@ class GameEngine {
       activePowerUps.clear();
       laserBolts.clear();
       explosions.clear();
+      particles.clear();
     }
   }
 
@@ -821,6 +866,7 @@ class GameEngine {
       activePowerUps.clear();
       laserBolts.clear();
       explosions.clear();
+      particles.clear();
     }
   }
 
@@ -842,6 +888,7 @@ class GameEngine {
     activePowerUps.clear();
     laserBolts.clear();
     explosions.clear();
+    particles.clear();
 
     if (lives > 0) {
       _clearTemporaryEffects();
@@ -852,6 +899,53 @@ class GameEngine {
       _checkHighScore();
       gameState = GameState.gameOver;
     }
+  }
+
+  // ── Particles ──────────────────────────────────────────────────────────────
+
+  // Maps each power-up type to its particle burst colour.
+  static Color _powerUpParticleColor(PowerUpType t) => switch (t) {
+    PowerUpType.growPaddle   => const Color(0xFF3BFF8E),
+    PowerUpType.shrinkPaddle => const Color(0xFFFF3B6B),
+    PowerUpType.multiBall    => const Color(0xFF7B6BFF),
+    PowerUpType.slowBall     => const Color(0xFF3BD1FF),
+    PowerUpType.growBall     => const Color(0xFF3BFF8E),
+    PowerUpType.shrinkBall   => const Color(0xFFFF8E3B),
+    PowerUpType.extraLife    => const Color(0xFFFF3B6B),
+    PowerUpType.laser        => const Color(0xFF3BD1FF),
+    PowerUpType.fireball     => const Color(0xFFFF8E3B),
+    PowerUpType.bombBall     => const Color(0xFFFFD23B),
+    PowerUpType.danger       => const Color(0xFFFF3B6B),
+  };
+
+  void spawnParticles(double x, double y, Color color, int count) {
+    if (particles.length >= _maxParticles) return;
+
+    // Clamp count so we never push past the cap in one burst.
+    final int actual = count.clamp(0, _maxParticles - particles.length);
+
+    for (int i = 0; i < actual; i++) {
+      final double angle = _rng.nextDouble() * 2 * pi;
+      final double speed = 60 + _rng.nextDouble() * 220;
+      particles.add(Particle(
+        x:     x,
+        y:     y,
+        dx:    cos(angle) * speed,
+        dy:    sin(angle) * speed,
+        color: color,
+        size:  3 + _rng.nextDouble() * 3,
+      ));
+    }
+  }
+
+  void _updateParticles(double dt) {
+    particles.removeWhere((Particle p) {
+      p.x  += p.dx * dt;
+      p.y  += p.dy * dt;
+      p.dy += _particleGravity * dt; // gravity pulls down
+      p.life -= _particleDecay * dt;
+      return p.life <= 0;
+    });
   }
 
   // ── Trail ──────────────────────────────────────────────────────────────────

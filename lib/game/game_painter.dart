@@ -19,6 +19,7 @@ class GamePainter extends CustomPainter {
     _drawBackground(canvas, size);
     _drawBricks(canvas);
     _drawExplosions(canvas);
+    _drawParticles(canvas);
 
     for (int i = 0; i < engine.balls.length; i++) {
       if (i < engine.ballTrails.length) {
@@ -113,11 +114,46 @@ class GamePainter extends CustomPainter {
 
     final int len = trail.length;
     for (int i = 0; i < len; i++) {
-      final double progress = (i + 1) / len;
+      final double t       = (i + 1) / len;       // 0 (oldest) → 1 (newest)
+      final double alpha   = 0.05 + t * 0.35;     // fades from 0.05 to 0.40
+      final double radius  = ballRadius * (0.25 + t * 0.75);
+
+      // Soft glow on the newer half of the trail.
+      if (t > 0.5) {
+        canvas.drawCircle(
+          trail[i], radius,
+          Paint()
+            ..color = trailColor.withValues(alpha: alpha * 0.5)
+            ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 6),
+        );
+      }
+
       canvas.drawCircle(
-        trail[i],
-        ballRadius * (0.3 + progress * 0.7),
-        Paint()..color = trailColor.withValues(alpha: 0.05 + progress * 0.30),
+        trail[i], radius,
+        Paint()..color = trailColor.withValues(alpha: alpha),
+      );
+    }
+  }
+
+  // ── Particles ──────────────────────────────────────────────────────────────
+
+  void _drawParticles(Canvas canvas) {
+    for (final Particle p in engine.particles) {
+      final double radius = p.size * p.life; // shrink as they fade
+      final double alpha  = p.life.clamp(0.0, 1.0);
+
+      // Soft glow halo.
+      canvas.drawCircle(
+        Offset(p.x, p.y), radius * 1.8,
+        Paint()
+          ..color = p.color.withValues(alpha: alpha * 0.35)
+          ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 8),
+      );
+
+      // Bright core.
+      canvas.drawCircle(
+        Offset(p.x, p.y), radius,
+        Paint()..color = p.color.withValues(alpha: alpha),
       );
     }
   }
