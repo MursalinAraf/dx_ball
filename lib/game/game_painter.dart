@@ -284,6 +284,7 @@ class GamePainter extends CustomPainter {
     _drawLives(canvas);
     _drawScore(canvas, size);
     _drawLevel(canvas, size);
+    _drawBest(canvas, size);
   }
 
   void _drawLives(Canvas canvas) {
@@ -333,6 +334,24 @@ class GamePainter extends CustomPainter {
     tp.paint(canvas, Offset((canvasSize.width - tp.width) / 2, 42));
   }
 
+  void _drawBest(Canvas canvas, Size canvasSize) {
+    if (engine.highScore == 0) return; // nothing to show until a score is set
+    final TextPainter tp = TextPainter(
+      text: TextSpan(
+        text: 'BEST  ${engine.highScore.toString().padLeft(4, '0')}',
+        style: TextStyle(
+          color:         _scoreColor.withValues(alpha: 0.5),
+          fontSize:      12,
+          fontFamily:    'monospace',
+          letterSpacing: 1.2,
+          shadows:       [Shadow(color: _scoreGlow.withValues(alpha: 0.3), blurRadius: 6)],
+        ),
+      ),
+      textDirection: TextDirection.ltr,
+    )..layout();
+    tp.paint(canvas, Offset((canvasSize.width - tp.width) / 2, 64));
+  }
+
   void _drawScore(Canvas canvas, Size canvasSize) {
     final TextPainter tp = TextPainter(
       text: TextSpan(
@@ -354,16 +373,45 @@ class GamePainter extends CustomPainter {
 
   void _drawGameOverOverlay(Canvas canvas, Size size) {
     _drawDimOverlay(canvas, size);
-    _drawCenteredText(canvas, size,
-        text: 'GAME OVER', color: Colors.white, fontSize: 32, bold: true,
-        glowColor: _livesColor, glowRadius: 16, yOffset: -52);
-    _drawCenteredText(canvas, size,
-        text: 'SCORE  ${engine.score.toString().padLeft(4, '0')}',
-        color: _scoreColor, fontSize: 16,
-        glowColor: _scoreGlow, glowRadius: 8, yOffset: 4);
-    _drawCenteredText(canvas, size,
-        text: 'TAP TO RESTART', color: const Color(0xFF7A85A8),
-        fontSize: 13, yOffset: 40);
+
+    if (engine.isNewHighScore) {
+      // Taller layout to fit the celebration line.
+      _drawCenteredText(canvas, size,
+          text: 'GAME OVER', color: Colors.white, fontSize: 32, bold: true,
+          glowColor: _livesColor, glowRadius: 16, yOffset: -76);
+      _drawCenteredText(canvas, size,
+          text: 'NEW BEST!',
+          color: const Color(0xFFFFD700),
+          fontSize: 18, bold: true,
+          glowColor: const Color(0xFFFFD700), glowRadius: 14,
+          yOffset: -40);
+      _drawCenteredText(canvas, size,
+          text: 'SCORE  ${engine.score.toString().padLeft(4, '0')}',
+          color: _scoreColor, fontSize: 16,
+          glowColor: _scoreGlow, glowRadius: 8, yOffset: -8);
+      _drawCenteredText(canvas, size,
+          text: 'BEST   ${engine.highScore.toString().padLeft(4, '0')}',
+          color: _scoreColor.withValues(alpha: 0.65), fontSize: 13,
+          yOffset: 20);
+      _drawCenteredText(canvas, size,
+          text: 'TAP TO RESTART', color: const Color(0xFF7A85A8),
+          fontSize: 13, yOffset: 52);
+    } else {
+      _drawCenteredText(canvas, size,
+          text: 'GAME OVER', color: Colors.white, fontSize: 32, bold: true,
+          glowColor: _livesColor, glowRadius: 16, yOffset: -56);
+      _drawCenteredText(canvas, size,
+          text: 'SCORE  ${engine.score.toString().padLeft(4, '0')}',
+          color: _scoreColor, fontSize: 16,
+          glowColor: _scoreGlow, glowRadius: 8, yOffset: 0);
+      _drawCenteredText(canvas, size,
+          text: 'BEST   ${engine.highScore.toString().padLeft(4, '0')}',
+          color: _scoreColor.withValues(alpha: 0.65), fontSize: 13,
+          yOffset: 26);
+      _drawCenteredText(canvas, size,
+          text: 'TAP TO RESTART', color: const Color(0xFF7A85A8),
+          fontSize: 13, yOffset: 54);
+    }
   }
 
   void _drawLevelCompleteOverlay(Canvas canvas, Size size) {

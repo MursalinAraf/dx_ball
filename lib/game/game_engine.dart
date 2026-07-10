@@ -9,7 +9,6 @@ enum GameState {
   gameOver,
   levelComplete,
 }
-
 // ─── PowerUpType ──────────────────────────────────────────────────────────────
 
 enum PowerUpType {
@@ -192,6 +191,10 @@ class GameEngine {
   int       score        = 0;
   int       currentLevel = 1;
   int       frameCount   = 0;
+
+  // Loaded from storage by GameScreen at startup; compared on game over.
+  int  highScore      = 0;
+  bool isNewHighScore = false;
 
   // Expose special-mode flags so GamePainter can alter ball / paddle visuals.
   bool get laserArmed     => _laserArmed;
@@ -385,10 +388,22 @@ class GameEngine {
     gameState = GameState.ready;
   }
 
+  // Synchronously updates highScore / isNewHighScore at game-over time.
+  // The actual disk write is triggered by GameScreen (keeps service out of engine).
+  void _checkHighScore() {
+    if (score > highScore) {
+      highScore      = score;
+      isNewHighScore = true;
+    } else {
+      isNewHighScore = false;
+    }
+  }
+
   void restart() {
-    currentLevel = 1;
-    lives        = _startingLives;
-    score        = 0;
+    currentLevel    = 1;
+    lives           = _startingLives;
+    score           = 0;
+    isNewHighScore  = false;
     _clearAllEffects();
     paddle.width = _normalPaddleWidth;
     buildLevel(currentLevel);
@@ -705,7 +720,8 @@ class GameEngine {
     });
 
     if (dangerHit) {
-      lives     = 0;
+      lives = 0;
+      _checkHighScore();
       gameState = GameState.gameOver;
       balls.clear();
       ballTrails.clear();
@@ -833,6 +849,7 @@ class GameEngine {
       _applyLevelSpeed();
       gameState = GameState.ready;
     } else {
+      _checkHighScore();
       gameState = GameState.gameOver;
     }
   }
