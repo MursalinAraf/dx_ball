@@ -9,7 +9,6 @@ enum GameState {
   gameOver,
   levelComplete,
 }
-
 // ─── PowerUpType ──────────────────────────────────────────────────────────────
 
 enum PowerUpType {
