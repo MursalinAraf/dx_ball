@@ -3,6 +3,7 @@ import 'package:flutter/scheduler.dart';
 
 import '../game/game_engine.dart';
 import '../game/game_painter.dart';
+import '../services/high_score_service.dart';
 
 /// The single screen of the game.
 ///
@@ -23,16 +24,23 @@ class _GameScreenState extends State<GameScreen>
   /// Game column is capped at this width; sides stay dark on wide screens.
   static const double _maxGameWidth = 450;
 
-  late final GameEngine _engine;
-  late final Ticker _ticker;
+  late final GameEngine       _engine;
+  late final Ticker           _ticker;
+  final      HighScoreService _highScoreService = HighScoreService();
 
-  Duration _previousTickTime = Duration.zero;
+  Duration  _previousTickTime = Duration.zero;
+  GameState _prevGameState    = GameState.ready;
 
   @override
   void initState() {
     super.initState();
     _engine = GameEngine();
     _ticker = createTicker(_onTick)..start();
+
+    // Load persisted high score without blocking the game loop.
+    _highScoreService.getHighScore().then((int saved) {
+      if (mounted) setState(() => _engine.highScore = saved);
+    });
   }
 
   void _onTick(Duration totalElapsed) {
@@ -42,6 +50,14 @@ class _GameScreenState extends State<GameScreen>
     _previousTickTime = totalElapsed;
 
     _engine.update(deltaTime);
+
+    // On the first frame in gameOver, fire-and-forget the persistence write.
+    if (_engine.gameState == GameState.gameOver &&
+        _prevGameState    != GameState.gameOver) {
+      _highScoreService.saveHighScore(_engine.score);
+    }
+    _prevGameState = _engine.gameState;
+
     setState(() {});
   }
 
