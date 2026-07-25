@@ -61,15 +61,20 @@ class Brick {
     required this.width,
     required this.height,
     required this.color,
-  });
+    this.maxHits = 1,
+  }) : hitsRemaining = maxHits;
 
   final double x;
   final double y;
   final double width;
   final double height;
   final Color  color;
+  final int    maxHits;
+  int          hitsRemaining;
 
-  bool isAlive = true;
+  bool get isAlive     => hitsRemaining > 0;
+  // 0 = fresh, 1 = one hit taken, 2 = two hits taken (about to break)
+  int  get damageStage => maxHits - hitsRemaining;
 }
 
 // ─── PowerUp ──────────────────────────────────────────────────────────────────
@@ -181,8 +186,8 @@ class GameEngine {
   static const int    _maxParticles       = 200;
   static const double _particleGravity    = 260; // px/s² downward pull
   static const double _particleDecay      = 1.8; // life units lost per second
-  static const double _speedIncreasePerLevel = 0.08;
-  static const double _maxSpeedMultiplier    = 2.0;
+  static const double _speedIncreasePerLevel = 0.06; // +6% per level → cap at ~level 13
+  static const double _maxSpeedMultiplier    = 1.75; // 1.75× base speed ceiling
 
   static const int    _totalPatterns      = 5;
   static const int    _brickColumns       = 7;
@@ -366,16 +371,37 @@ class GameEngine {
     }
   }
 
+  // ── HP distribution ─────────────────────────────────────────────────────────
+  // (oneHit%, twoHit%, threeHit%) per level — tunable without touching core logic.
+  static (double, double, double) _hpDist(int level) {
+    if (level <= 2) return (1.00, 0.00, 0.00);
+    if (level == 3) return (0.80, 0.20, 0.00);
+    if (level == 4) return (0.65, 0.35, 0.00);
+    if (level == 5) return (0.40, 0.50, 0.10);
+    if (level == 6) return (0.35, 0.50, 0.15);
+    if (level == 7) return (0.20, 0.45, 0.35);
+    return               (0.10, 0.40, 0.50); // level 8+
+  }
+
+  int _assignMaxHits(int level) {
+    final (double one, double two, double three) = _hpDist(level);
+    final double roll = _rng.nextDouble();
+    if (roll < one)       return 1;
+    if (roll < one + two) return 2;
+    return                       3;
+  }
+
   void _buildFromGrid(List<List<bool>> grid, double brickWidth, double gridLeft) {
     for (int row = 0; row < grid.length; row++) {
       for (int col = 0; col < grid[row].length; col++) {
         if (!grid[row][col]) continue;
         bricks.add(Brick(
-          x:      gridLeft + col * (brickWidth + _brickGap),
-          y:      _brickGridTopMargin + row * (_brickHeight + _brickGap),
-          width:  brickWidth,
-          height: _brickHeight,
-          color:  _rowColors[row % _rowColors.length],
+          x:       gridLeft + col * (brickWidth + _brickGap),
+          y:       _brickGridTopMargin + row * (_brickHeight + _brickGap),
+          width:   brickWidth,
+          height:  _brickHeight,
+          color:   _rowColors[row % _rowColors.length],
+          maxHits: _assignMaxHits(currentLevel),
         ));
       }
     }
@@ -699,7 +725,7 @@ class GameEngine {
       final bool inX = b.x >= brick.x - r && b.x <= brick.x + brick.width + r;
       final bool inY = b.y >= brick.y - r && b.y <= brick.y + brick.height + r;
       if (inX && inY) {
-        brick.isAlive = false;
+        brick.hitsRemaining = 0; // fireball insta-kills regardless of HP
         score += 10;
         final double cx = brick.x + brick.width / 2;
         final double cy = brick.y + brick.height / 2;
@@ -731,20 +757,26 @@ class GameEngine {
         b.dx = -b.dx;
       }
 
-      brick.isAlive = false;
-      score += 10;
+      brick.hitsRemaining--;
 
       final double cx = brick.x + brick.width / 2;
       final double cy = brick.y + brick.height / 2;
 
-      spawnParticles(cx, cy, brick.color, 12);
-      _triggerShake(2.5);
-      _spawnFloatingText(cx, cy, '+10', brick.color);
-
-      if (_bombBallActive) {
-        _triggerExplosion(cx, cy);
+      if (!brick.isAlive) {
+        // Brick destroyed
+        score += 10;
+        spawnParticles(cx, cy, brick.color, 12);
+        _triggerShake(2.5);
+        _spawnFloatingText(cx, cy, '+10', brick.color);
+        if (_bombBallActive) {
+          _triggerExplosion(cx, cy);
+        } else {
+          _trySpawnPowerUp(cx, cy);
+        }
       } else {
-        _trySpawnPowerUp(cx, cy);
+        // Brick survived — small feedback
+        spawnParticles(cx, cy, brick.color, 4);
+        _triggerShake(1.5);
       }
       break;
     }
@@ -763,7 +795,7 @@ class GameEngine {
         final bool inX = bolt.x >= brick.x && bolt.x <= brick.x + brick.width;
         final bool inY = bolt.y <= brick.y + brick.height && bolt.y + LaserBolt.length >= brick.y;
         if (inX && inY) {
-          brick.isAlive = false;
+          brick.hitsRemaining = 0; // laser insta-kills regardless of HP
           score += 10;
           final double cx = brick.x + brick.width / 2;
           final double cy = brick.y + brick.height / 2;
@@ -790,7 +822,7 @@ class GameEngine {
       final double bcy  = brick.y + brick.height / 2;
       final double dist = sqrt((bcx - cx) * (bcx - cx) + (bcy - cy) * (bcy - cy));
       if (dist <= _bombBlastRadius) {
-        brick.isAlive = false;
+        brick.hitsRemaining = 0; // explosion insta-kills regardless of HP
         score += 10;
         _spawnFloatingText(bcx, bcy, '+10', const Color(0xFFFFD23B));
       }
